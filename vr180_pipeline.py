@@ -40,6 +40,7 @@ from ball_trail import BallTrailTracker                     # noqa: E402
 from ball_lockon import (BallLockOn, pitch_polygon as calib_pitch_polygon,  # noqa: E402
                          pitch_roi_filter)
 from goal_detect import detect_goal_entries                 # noqa: E402
+from goal_anchor import GoalAnchor                          # noqa: E402
 from spherical_projection import equirect_to_perspective    # noqa: E402
 from virtual_camera import compute_camera_pose              # noqa: E402
 
@@ -63,6 +64,36 @@ def _plausible_player_box(b):
     if w <= 1.0 or h < MIN_BOX_H:
         return False
     return BOX_ASPECT[0] <= (h / w) <= BOX_ASPECT[1]
+
+
+def _in_player_body(x, y, bbox, top_frac=0.10, bottom_frac=0.22):
+    """Is (x, y) inside the torso/head of a player box? (not the feet band, where
+    a grounded ball legitimately sits). A visible ball cannot be inside a player,
+    so a 'ball' detection there is really the player (or the ball is occluded)."""
+    x1, y1, x2, y2 = bbox
+    if not (x1 <= x <= x2):
+        return False
+    h = y2 - y1
+    return (y1 + h * top_frac) <= y <= (y2 - h * bottom_frac)
+
+
+def _ball_identity(event, src_pts, players_by_idx, fps, window=1.2):
+    """Is the trail that produced this crossing actually on the ball, or a player?
+
+    Near the goal the ball enters a scrum and the tracker can ride a player. If
+    most trail points around the crossing sit inside a player body, the crossing
+    is not trustworthy on ball identity — report it as 'lost-in-crowd'.
+    """
+    pts = [p for p in src_pts if abs(p[2] / fps - event["t_start"]) <= window]
+    if not pts:
+        return "unknown", 0.0
+    onp = 0
+    for x, y, fidx, _c in pts:
+        pl = players_by_idx.get(int(fidx)) or []
+        if any(_in_player_body(x, y, q["bbox"]) for q in pl):
+            onp += 1
+    frac = onp / len(pts)
+    return ("lost-in-crowd" if frac >= 0.5 else "ok"), frac
 
 
 ENHANCE = "auto"
@@ -236,6 +267,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     acq_attempts = 0
     scan_pause_until = -1e9
     lock_draw = None           # current lock-on ball (content px) for the render
+    lock_last_xy = None        # last trustworthy ball position (for "lost" label)
+    anchor = None              # paint-anchored goal mouth (traced goal frames)
+    anchor_draw = None         # {side: snapped pts} for the render this frame
     writer = None
     fwriter = None
     cam_yaw, cam_pitch = 0.0, -30.0      # virtual follow-camera state (deg)
@@ -273,6 +307,19 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                              "rvec": np.array(cal["camera_pose"]["rotation_vector"], float)}
                 lock = BallLockOn(ball_model, W, H, pitch_poly=gp,
                                   candidate_filter=pitch_roi_filter(cal, W, H))
+            # The calibration's projected goal box is off the paint (ground-line
+            # dominated, far corners ill-conditioned). Anchor the BOX to the user's
+            # traced goal frames instead, tracked from their reference frame.
+            if goals and cal_valid and int(cal.get("version", 1)) >= 2 and trace:
+                try:
+                    anchor = GoalAnchor(cal, trace, W, H, cal_path=calibration)
+                    if verbose:
+                        print(f"  [goal] anchor: {anchor.reason}; "
+                              f"sides={sorted(anchor.sides)}")
+                except Exception as e:                        # noqa: BLE001
+                    anchor = None
+                    if verbose:
+                        print(f"  [goal] anchor unavailable: {e}")
             # The traced outline sits on the paint, so prefer it over the fitted
             # pose (ill-conditioned on touchline cameras). Grass is the last resort.
             trace_poly = pitch_polygon_from_trace(trace, W, H) if trace else None
@@ -280,20 +327,28 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 roi_poly = grass_roi_polygon(proc)
         fidx = int(round(cap.get(cv2.CAP_PROP_POS_FRAMES)))
 
-        # goal ball lock-on (optional): scan to acquire, then dense-follow. Scans
-        # are expensive (~2 s each) so only run a few, and only while searching.
-        if lock is not None:
+        # goal ball lock-on + goal-box anchor (optional). Scans are expensive
+        # (~2 s each) so only run a few, and only while searching.
+        if goals and (lock is not None or (anchor is not None and anchor.ok)):
             t = fidx / fps
             lf = proc if proc.shape[:2] == (H, W) else cv2.resize(proc, (W, H))
-            if lock.state == "locked":
+            if anchor is not None and anchor.ok:
+                anchor.observe(t, lf)
+                anchor_draw = {}
+                for _side in anchor.sides:
+                    _d = anchor.drift(_side, t)
+                    if _d is not None:
+                        anchor_draw[_side] = anchor.snapped(_side, _d[0], _d[1])
+            if lock is not None and lock.state == "locked":
                 rec = lock.update(t, lf)
                 if rec is not None and rec[4]:
                     lock_trail.append([round(t, 3), round(rec[1], 1),
                                        round(rec[2], 1), round(rec[3], 3)])
                     lock_draw = (rec[1], rec[2])
+                    lock_last_xy = lock_draw
                 else:
                     lock_draw = None
-            elif acq_attempts < 12 and t >= scan_pause_until:
+            elif lock is not None and acq_attempts < 12 and t >= scan_pause_until:
                 # retry after loss as well as at the start; each acquisition is
                 # ~10 s of scanning, so keep a global cap on attempts.
                 if not scan_times or t - scan_times[-1] >= 0.4:
@@ -444,15 +499,37 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 org = (x1, max(16, y1 - 6))
                 cv2.putText(vis, tag, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.putText(vis, tag, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55, (60, 220, 130), 1, cv2.LINE_AA)
+            if anchor_draw:
+                # goal mouth anchored to the real painted goal (tracked trace),
+                # drawn ON TOP of the player boxes in a distinct colour so it reads.
+                for _side, _pts in anchor_draw.items():
+                    _p = np.asarray(_pts, np.int32)
+                    cv2.polylines(vis, [_p], True, (0, 0, 255), 3)
+                    _tx, _ty = int(np.mean(_p[:, 0])) - 34, max(16, int(np.min(_p[:, 1])) - 8)
+                    cv2.putText(vis, f"goal:{_side}", (_tx, _ty),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
+                    cv2.putText(vis, f"goal:{_side}", (_tx, _ty),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
             if ball_rec:
                 cv2.circle(vis, tuple(int(v) for v in ball_rec["eq"]), 12, (0, 215, 255), 2)
-            if lock_draw is not None:
+            # Honest ball marker: a real ball cannot be inside a player. When the
+            # lock-on point lands on a body in a crowd, say "ball lost" rather than
+            # drawing a person as the ball.
+            _ball_on_player = (lock_draw is not None and any(
+                _in_player_body(lock_draw[0], lock_draw[1], p["bbox"]) for p in tracks))
+            if lock_draw is not None and not _ball_on_player:
                 lx, ly = int(lock_draw[0]), int(lock_draw[1])
                 cv2.circle(vis, (lx, ly), 12, (255, 200, 0), 2)      # cyan: locked far ball
                 cv2.putText(vis, "ball", (lx + 14, ly + 4), cv2.FONT_HERSHEY_SIMPLEX,
                             0.55, (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.putText(vis, "ball", (lx + 14, ly + 4), cv2.FONT_HERSHEY_SIMPLEX,
                             0.55, (255, 200, 0), 1, cv2.LINE_AA)
+            elif lock is not None and lock.state == "locked" and lock_last_xy is not None:
+                lx, ly = int(lock_last_xy[0]), int(lock_last_xy[1])
+                cv2.putText(vis, "ball lost", (lx + 14, ly + 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
+                cv2.putText(vis, "ball lost", (lx + 14, ly + 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (140, 140, 140), 1, cv2.LINE_AA)
             hdr = f'{fidx / fps:6.1f}s   players {len(tracks)}'
             if not (cal and cal.get("quality", {}).get("valid", False)):
                 hdr += "   (no calibration — positions unavailable)"
@@ -498,9 +575,35 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         fwriter.release()
         _transcode_h264(follow, verbose)
 
+    anchor_info = {}
+    goal_candidates = []
     if goals and goal_pose is not None and W is not None:
+        players_by_idx = {fr["frame"]: (fr.get("players") or []) for fr in frames}
+
+        # --- self-check 1: is the goal BOX on the real painted goal? ----------
+        if anchor is not None and anchor.ok:
+            for _side in anchor.sides:
+                st = anchor.stats[_side]
+                dq = [s[3] for s in anchor.samples[_side]]
+                anchor_info[_side] = {
+                    "label": anchor.sides[_side]["label"],
+                    "best_score": round(st["best_score"], 3),
+                    "best_paint_cov": round(st["best_cov"], 3),
+                    "median_score": round(float(np.median(dq)), 3) if dq else 0.0,
+                    "n_frames": len(dq),
+                    "verified": bool(st["best_score"] >= 0.70
+                                     and st["best_cov"] >= 0.35),
+                }
+            verified_sides = {s for s, v in anchor_info.items() if v["verified"]}
+        else:
+            verified_sides = set()
+            if verbose:
+                why = anchor.reason if anchor is not None else "no anchor"
+                print(f"  [goal] no goal-box anchor ({why}); no goal can be confirmed")
+
         srcs = [("lockon", [(x, y, int(round(t * fps)), c) for t, x, y, c in lock_trail]),
                 ("fullframe", [(x, y, int(f), c) for f, x, y, c in ball_trail])]
+        by_name = dict(srcs)
         for side in ("left", "right"):
             side_ev = []
             for name, pts in srcs:
@@ -509,6 +612,12 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 for e in detect_goal_entries(pts, goal_pose, side, W, H,
                                              span, vspan, fps=fps):
                     e["source"] = name
+                    # --- self-check 2: is the ball trail on the BALL, not a player?
+                    ident, frac = _ball_identity(e, by_name[name], players_by_idx, fps)
+                    e["ball_identity"] = ident
+                    e["on_player_frac"] = round(frac, 2)
+                    e["box_verified"] = side in verified_sides
+                    e["trusted"] = bool(e["box_verified"] and ident == "ok")
                     side_ev.append(e)
             side_ev.sort(key=lambda e: e["t_start"])
             kept = []
@@ -518,11 +627,21 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         kept[-1] = e
                     continue
                 kept.append(e)
-            goal_events.extend(kept)
+            goal_candidates.extend(kept)
+        # A goal is only reported as a GOAL when box AND ball identity both check
+        # out. Candidates that fail either are kept (honestly) but not claimed.
+        goal_events = [e for e in goal_candidates if e["trusted"]]
         if verbose:
-            for e in goal_events:
-                print(f"  [goal] {e['side']} goal at {e['t_start']:.2f}s "
-                      f"({e['source']}, approach {e['approach_px_s']:.0f}px/s)")
+            for s, v in anchor_info.items():
+                print(f"  [goal] anchor {s} ({v['label']}): score={v['best_score']:.2f} "
+                      f"paint={v['best_paint_cov']:.2f} n={v['n_frames']} "
+                      f"verified={v['verified']}")
+            for e in goal_candidates:
+                tag = "GOAL" if e["trusted"] else "candidate (unconfirmed)"
+                print(f"  [goal] {tag}: {e['side']} t={e['t_start']:.2f}s "
+                      f"src={e['source']} box_ok={e['box_verified']} "
+                      f"ball={e['ball_identity']}(on_player={e['on_player_frac']}) "
+                      f"approach={e['approach_px_s']:.0f}px/s")
 
     out = {
         "version": TRACK_VERSION, "mode": MODE, "video": str(video),
@@ -536,6 +655,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         "tracker_strict_iou": False,
         "fps": fps, "frames": frames, "ball_trail": ball_trail,
         "goals_enabled": bool(goals), "goal_events": goal_events,
+        "goal_candidates": goal_candidates, "goal_anchor": anchor_info,
         "ball_lockon_trail": lock_trail,
     }
     if verbose:

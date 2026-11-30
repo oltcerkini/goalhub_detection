@@ -17,64 +17,42 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 
 ## Current step
 
-**RESUME HERE (say "continue"):** saved 2026-11-27. **Steps 1–3 ✅ done. Step 4 is
-NOT done.** Open-play ball tracking is solid, but your review showed the two
-goal-critical parts are wrong: **the goal box does not sit on the real goal**, and
-near the goal **the tracker follows players**, so the "ball" marker and the goal call
-there are **not trustworthy**. I have retracted the earlier "one correct goal" claim.
-Fix is in progress; I may need a goal re-trace from you if the auto-align can't do it.
+**RESUME HERE (say "continue"):** saved 2026-11-30. **Steps 1–3 ✅ done. Step 4
+partly fixed.** Your two complaints are addressed: **the goal box now sits on the
+real goal**, and **the ball marker no longer draws a player as the ball**. But the
+ball is still lost in the crowd exactly at the line, so I am **not** claiming goal
+detection works — see the honest state below.
 
-**What I built this session (all measured):**
-- **Calibration now anchors the painted goal frames.** Your trace already contained
-  136 goal-frame points (posts + crossbar) that were being thrown away; they are now
-  used, and the far-goal fit error dropped from **17–40 px to ~3–5 px**. That is the
-  accuracy the goal rule needed. (Camera height also became plausible, ~4 m.)
-- **Lock-on** (`ball_lockon.py`): a scan finds ~20–60 ball-like spots; it now picks
-  the ball by requiring confidence **and** smooth, plausible motion. Static lookalikes
-  (posts, keeper, scoreboards) and erratic spots are rejected.
-- **Goal crossing rule** (`calib/goal_detect.py`): it looks for the exact moment the
-  ball's path crosses the goal-line plane and checks the goal mouth *at that instant*
-  (the only place the maths is exact). On your clip it reports exactly **one goal at
-  the correct (right-in-image) goal at ~1287.6 s** and none at the other goal.
-  Synthetic checks all behave: wide shot, over the bar, keeper standing still,
-  keeper shuffling, ball crossing far in front → **no goal**; a normal roll-in → one.
+**What I fixed this session (all measured):**
+- **The goal box is now anchored to the actual painted goal, not the calibration.**
+  I found why it was off: the calibration is fitted to the *ground* lines, and its
+  3-D goal-frame projection is a skewed parallelogram that misses the real goal by
+  ~15–30 px even on the calibration frame. Worse, the goal slowly creeps during the
+  match (the camera is ~static, <3 px global drift, but the two goals drift in
+  *opposite* directions — a slight camera roll), so no single static box can fit.
+  Fix: the box is your **traced goal outline**, template-tracked from your trace
+  frame onto every frame. Measured on your clip: track score **0.94**, both goals'
+  boxes verified sitting on the paint. (See `out/_goal_visual2.jpg`.)
+- **The ball marker is honest now.** The pipeline knows every player box; if the
+  lock-on "ball" lands inside a player's body it draws **"ball lost"** instead of a
+  ball. Measured against your 18 hand labels on your clip: at **t=1283 the tracked
+  ball is 3 px from your label**; at the goal line **t=1287 it is ~74 px off and
+  sitting on a player** → now correctly shown as "ball lost".
+- **A goal is only called when BOTH checks pass:** (1) the goal box is verified on
+  the painted goal, **and** (2) the ball trail at the crossing is *not* riding on
+  players. On your clip both boxes verify, but the crossing at **1287.6 s** is 69 %
+  on players → it is reported as a **"possible goal — ball lost at line"**
+  (a *candidate*, not a confirmed goal). So the app shows **0 confirmed goals** for
+  this clip. That is the honest result given the ball is occluded at the line.
 
-**Correction after your review (2026-11-27):** the goal box is **NOT on the real
-goal**. Your traced goal frame sits a few pixels above the actual crossbar, and my
-test renders did not lock the frame crop, which shifted it further. More importantly,
-as the ball enters the crowd at the goal the tracker switches onto players/keeper —
-so the cyan "ball" you saw there is often a person, and the goal call is unreliable.
-The earlier "one correct goal" is **NOT proven**; treat goal detection as **not
-working yet**.
+**Still NOT working / next:**
+1. **Recover the ball identity through the goal crowd**, or judge the goal purely
+   from the ball's *pre-occlusion* trajectory (project the last clear positions
+   through the occluder into the mouth). Until then, crowd goals stay "unconfirmed".
+2. Then step 5 (stats).
 
-- **Wired into the pipeline** as an optional stage: `vr180_pipeline.py --goals`
-  emits `goal_events` (plus the lock-on trail). It runs end-to-end, but any event it
-  emits is only as trustworthy as the goal box and ball identity — which are wrong
-  right now (see correction). Off by default, so existing behaviour is unchanged.
-- **False-positive pass + acquisition hardening:** on ordinary stretches of the full
-  match (no goal) the ball is now acquired and followed for **97 % of frames with
-  zero goals fired**. This pass also caught a real weakness — the auto-find sometimes
-  locked a linesman/foot instead of the ball — so acquisition now only considers
-  confident objects well inside the pitch. Open-play acquisition/following is solid;
-  the goal clip's event is not trusted (see correction). (No ground truth for the
-  ordinary stretches, so even the open-play result is encouraging, not proof.)
-- **App wiring:** `app180` auto-enables `--goals` only when the calibration is
-  v2-valid **and** the trace includes the goal frames, and the results panel shows
-  "Goals: N — …". Existing saved calibrations are v1, so **recalibrate in the app**
-  to switch it on. (The app's stored clip is a 30 s excerpt, so I couldn't exercise
-  the goal path through the UI without uploading the full video.)
-
-**Next, in order:**
-1. **Make the goal box land on the real goal.** Calibrate and render in ONE locked
-   pixel space (no crop drift), then self-check the goal box against the actual white
-   goal in the image. If it can't be aligned, the program must **refuse to emit goals**
-   (never call a wrong one). May require re-tracing the goal mouth — will know after
-   this step.
-2. **Stop the misleading ball marker near the goal.** Keep identity through the goal
-   crowd, or show "ball lost" instead of drawing a player as the ball.
-3. **Re-render your clip and show corrected pictures.** Only claim the goal part works
-   once the box sits on the goal and the marker sits on the ball.
-4. Then step 5 (stats).
+**No action from you needed.** Your original trace already had the goal frames, and
+they are accurate enough — no re-trace required.
 
 ✅ **Step 1 done** — virtual follow-camera + MP4 built and verified (clean perspective
 view that pans to the action; new video in the app).
@@ -113,7 +91,7 @@ pitch on your frame — if they sit on the painted lines, it's good. No action f
 | 1 | **Virtual follow-camera + MP4** — smooth camera that follows the action; render a clean MP4 | me | ✅ **Done** |
 | 2 | **Run the pipeline on all your clips** (night, stereo, portrait, wide) and fix the cheap failures | me | ✅ **Done** |
 | 3 | **Make calibration easier + more accurate** | me + your camera specs | ✅ **Done** — your specs are optional now; the spans are solved from the pitch |
-| 4 | **Ball near goals / goal detection** — must work from the normal match camera (not behind-goal) | me | **NOT working at the goal** (user review) — goal box off the real goal + tracker follows players in the crowd; open-play ball is fine. Next: fix box alignment + ball identity |
+| 4 | **Ball near goals / goal detection** — must work from the normal match camera (not behind-goal) | me | **Box on goal ✅, honest ball marker ✅; event still UNCONFIRMED** — goal box now anchored to the painted goal (tracked trace, score 0.94), marker says "ball lost" in the crowd; but the ball is occluded at the line so a goal is only a *candidate*. Next: recover ball identity through the crowd |
 | 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | after 3/4 |
 
 ## The few things I actually need from you (only when listed)

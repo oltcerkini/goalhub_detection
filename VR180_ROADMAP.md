@@ -194,6 +194,57 @@ Barca trace does not calibrate yet** — the fitted pose is degenerate.
   scale-aware ball retrain (needs more labels than 18) or a closer camera.**
   Tiling/zoom/high-res exhausted. Note: the far camera is not the product setup.
 
+**=== SESSION 2026-11-30 — STEP 4 FIX: GOAL BOX ON THE PAINT + HONEST BALL ===**
+Addressing the 2026-11-27 retraction (box off the goal; tracker draws players as the
+ball). Product constraint unchanged ([[product-camera-setup]]).
+
+**Root cause of the wrong goal box (measured).** On the calibration frame (85 s) the
+calibration's projected goal mouth is a **skewed parallelogram** that misses the real
+painted goal by ~15–30 px *even there* (the pixel fit is dominated by the ground
+lines; the far goal-frame corners are weakly constrained). Over the match the painted
+goal also **creeps**: the camera is essentially static (ECC full-frame translation
+<3 px at every probe: 200/600/1000/1285/1287 s, cc≈0.97–0.99) but the two goals drift
+in *opposite* vertical directions (goal-right ≈ (+1,+16) px, goal-left ≈ (−3,−26) px
+at the goal instant) → a slight camera *roll*, so **no single static box can fit**.
+The user's traced goal-frame points, by contrast, sit on the paint.
+
+**Fix — paint-anchored goal box (`calib/goal_anchor.py`, `GoalAnchor`).** Build a
+padded template of the traced goal from the calibration's reference frame
+(`cal_source_image`, e.g. `calib/frame_85s.jpg`; the goal is static so this is a valid
+template source), template-match it (TM_CCOEFF_NORMED) onto each live frame to get
+the (dx,dy) drift, and draw the traced outline shifted by a **robust median** of the
+last ~12 s of high-score matches (single-frame matches jitter ±few px; the goal moment
+is occluded). Sides are bound to traced goals by nearest projected-mouth centroid, so
+the `goal_left/right` parity ambiguity never matters. Measured on the Barca clip:
+track score **0.94** (median 0.89–0.90), both goal boxes sit on the paint
+(`out/_goal_visual2.jpg`), vs the skewed projection before. `GoalAnchor` also reports
+a **paint-coverage** self-check (fraction of outline points with a bright pixel
+nearby: ~0.5–0.63) — the "is the box on the white goal" gate.
+Pipeline: `--goals` now builds the anchor, tracks it per frame, and draws the mouth
+**on top** in red (`goal:left/right`), emitted as `goal_anchor` in the output.
+
+**Honest ball near the goal.** The pipeline already has every player box; a real ball
+cannot be inside a player's body. So when the lock-on point falls inside a player's
+torso (`_in_player_body`, feet band excluded) the render draws **"ball lost"** instead
+of a cyan ball, and `_ball_identity` measures the fraction of trail points around a
+crossing that sit on players. Measured vs the 18 hand labels: **t=1283 err 3 px
+(on the ball)**; **t=1287 err 74 px, on a player** → correctly "ball lost".
+
+**Goal gating — box AND ball.** A crossing is now only a *confirmed* goal when
+(1) the side's box is `verified` on the paint (score≥0.70 & coverage≥0.35) **and**
+(2) `ball_identity == "ok"` (i.e. the crossing trail is not ≥50 % on players). It is
+otherwise kept as a **`goal_candidates`** entry with `trusted=False` and the reason.
+On the Barca clip: both boxes verify, but the 1287.6 s left-goal crossing is 69 % on
+players → **0 confirmed goals, 1 candidate ("possible goal — ball lost at line")**.
+This is the honest state: the ball is occluded exactly at the line, so identity there
+is unverifiable. `app180` now shows this distinction and the anchor status.
+
+**Still open.** Recover ball identity through the goal crowd, or judge the goal from
+the ball's pre-occlusion trajectory projected through the occluder. Until then, crowd
+goals remain candidates. Artifacts: `out/_goal_fixed.mp4` (annotated clip),
+`out/_goal_visual2.jpg` (corrected montage), `out/_goal_moment2.py`,
+`out/_goal_anchor`/`out/_test_anchor.py`, `out/_finalize_goals.py`.
+
 **=== SESSION 2026-11-27 — STEP 4: GOAL ANCHOR, LOCK-ON, GOAL ENTRY ===**
 Working under the product constraint (normal wide camera, [[product-camera-setup]]).
 

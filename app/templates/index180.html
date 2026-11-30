@@ -144,10 +144,24 @@ async function showResults(id){
     const first=(ps[0]&&ps[0].pitch_m)?`x ${ps[0].pitch_m[0].toFixed(1)}, z ${ps[0].pitch_m[1].toFixed(1)}`:'—';
     rows+=`<tr><td>${i+1}</td><td>${(f.t||0).toFixed(2)}s</td><td>${ps.length}</td><td>${first}</td></tr>`;
   });
-  const ge=res.goal_events||[];
-  const goalHtml = ge.length
+  const ge=res.goal_events||[];           // confirmed: goal box on the painted goal AND ball identity ok
+  const gc=res.goal_candidates||[];       // crossings seen but not both checks passed
+  const anc=res.goal_anchor||{};
+  let goalHtml = ge.length
     ? `<div class="status ok" style="margin-top:8px">Goals: ${ge.length} — ${ge.map(e=>`${e.side} goal at ${e.t_start.toFixed(1)}s`).join(' · ')}</div>`
-    : (res.goals_enabled ? `<div class="status warn" style="margin-top:8px">Goals: none detected in this range.</div>` : '');
+    : '';
+  if (!ge.length && gc.length) {
+    goalHtml += `<div class="status warn" style="margin-top:8px">Possible goal at ${gc.map(e=>`${e.t_start.toFixed(1)}s`).join(' · ')} — NOT confirmed (${gc.map(e=>e.ball_identity==='lost-in-crowd'?'ball lost in the crowd':(!e.box_verified?'goal box not on the painted goal':'ball identity unclear')).join('; ')}).</div>`;
+  } else if (!ge.length && res.goals_enabled) {
+    goalHtml += `<div class="status warn" style="margin-top:8px">Goals: none confirmed in this range.</div>`;
+  }
+  if (res.goals_enabled) {
+    const sides=Object.keys(anc);
+    if (sides.length) {
+      const okSides=sides.filter(s=>anc[s].verified);
+      goalHtml += `<div class="mut" style="margin-top:6px">goal box anchored to the painted goal: ${okSides.length}/${sides.length} sides verified</div>`;
+    }
+  }
   $('out').innerHTML= goalHtml +
     `<video src="/api/video/${id}" controls autoplay loop muted playsinline
        style="width:100%;max-width:1200px;border-radius:8px;border:1px solid var(--line);margin-top:12px;background:#000"></video>`+
