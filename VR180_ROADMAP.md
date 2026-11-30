@@ -239,11 +239,49 @@ players → **0 confirmed goals, 1 candidate ("possible goal — ball lost at li
 This is the honest state: the ball is occluded exactly at the line, so identity there
 is unverifiable. `app180` now shows this distinction and the anchor status.
 
-**Still open.** Recover ball identity through the goal crowd, or judge the goal from
-the ball's pre-occlusion trajectory projected through the occluder. Until then, crowd
-goals remain candidates. Artifacts: `out/_goal_fixed.mp4` (annotated clip),
+**Crowd-ball limit characterised (probe, same session).** The ball IS detectable at
+the goal when you look at the right window (t=1287: `(2923,787)` conf **0.80**, 2 px
+from the GT label; GT marks it NOT occluded) — the tracker missed it by latching a
+64 px FP. But association cannot be fixed cheaply: across the approach (1283–1288 s)
+the goal-region candidates are mostly **players' feet/shoes**; detector confidence is
+window-scale sensitive (the same ball reads 0.15–0.80 depending on window size); and
+**multi-scale consensus fails** — at t=1287 the true ball (2923,787, dist_GT=0) appears
+in 4/5 window scales, while a bright shoe/object FP (2857,787) appears in **5/5** with
+similar conf (0.64 vs 0.67). So the crowded-goal ball is ambiguous at ~10 px and no
+no-new-data association trick separates it.
+
+**Enhancement tested (user's suggestion) — does NOT help (measured).** Feeding a fixed
+crop to the model so the only difference is preprocessing (interpolation, CLAHE,
+unsharp, bilateral denoise), at t=1287 the GT ball and the FP score the same under
+every variant: cubic 0.57/0.61, lanczos 0.58/0.57, lanc+unsharp 0.57/0.52; CLAHE
+*reduces* both (ball→0.10–0.21). Visual inspection shows the FP is the **keeper's
+feet/legs** (yellow/white) and the ball is a tiny blob at an attacker's feet — both
+bright, round-ish, ~10 px, over grass; HSV is nearly identical (both low-sat grassy),
+so **colour does not separate them either**. This is a MODEL-DISCRIMINATION limit, not
+image quality. **Real fix = a proper ball retrain with hard negatives (feet/keeper) on
+a curated goal-scrum set — needs new labels; a quick fine-tune on the ~9 existing goal
+labels won't move an 82k-image-trained model — or a closer camera.** See
+[[ball_dataset_coco_pseudolabels]]. Crowd goals therefore stay *candidates* (honest).
+
+**Still open.** (a) small ball retrain on ~15–20 goal-region labels to separate the
+ball from players' shoes, then re-run the goal stage; or (b) proceed to step 5 (stats)
+and leave crowd goals honestly unconfirmed. Artifacts: `out/_goal_fixed.mp4` (annotated clip),
 `out/_goal_visual2.jpg` (corrected montage), `out/_goal_moment2.py`,
 `out/_goal_anchor`/`out/_test_anchor.py`, `out/_finalize_goals.py`.
+
+**Step 5 start — analytics from metre positions (`stats180.py`).** New module reads a
+vr180_pipeline track JSON and produces a **pitch heatmap** on a real-dimension pitch
+(from player `pitch_m`), plus per-player distance and (optional) team split + possession.
+Demonstrated on a **37 s open-play stretch** (900 frames, 24 players/frame, 21.8k metre
+samples; `out/_stats_clip.json` → `out/_stats_heatmap.jpg`): activity concentrates in
+midfield and the attacking penalty box — plausible. **Limits exposed:** (a) player
+**track IDs fragment badly** on the far touchline (≈1,800 implausible "teleport" steps
+across the clip were rejected by a 12 m/s gate), so per-player distance is rough;
+(b) the two kits don't separate by Lab-colour KMeans here (41 vs 7 imbalance), so
+team split + possession are flagged unreliable and withheld. **Next analytics work:**
+track-ID continuity (Re-ID across the far field), then kit separation / user-assigned
+teams, then wire heatmap+stats into app180. The heatmap itself needs no ID continuity
+and is robust.
 
 **=== SESSION 2026-11-27 — STEP 4: GOAL ANCHOR, LOCK-ON, GOAL ENTRY ===**
 Working under the product constraint (normal wide camera, [[product-camera-setup]]).

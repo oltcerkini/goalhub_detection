@@ -18,10 +18,11 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 ## Current step
 
 **RESUME HERE (say "continue"):** saved 2026-11-30. **Steps 1–3 ✅ done. Step 4
-partly fixed.** Your two complaints are addressed: **the goal box now sits on the
-real goal**, and **the ball marker no longer draws a player as the ball**. But the
-ball is still lost in the crowd exactly at the line, so I am **not** claiming goal
-detection works — see the honest state below.
+partly fixed; Step 5 started.** Your two complaints are addressed: **the goal box now
+sits on the real goal**, and **the ball marker no longer draws a player as the ball**.
+But the ball is genuinely ambiguous with players' feet at ~10 px (enhancers tested — no
+help), so I'm **not** claiming automatic goal confirmation works. I started **Step 5
+(analytics)** and **the pitch heatmap works**; see the honest state below.
 
 **What I fixed this session (all measured):**
 - **The goal box is now anchored to the actual painted goal, not the calibration.**
@@ -45,14 +46,34 @@ detection works — see the honest state below.
   (a *candidate*, not a confirmed goal). So the app shows **0 confirmed goals** for
   this clip. That is the honest result given the ball is occluded at the line.
 
-**Still NOT working / next:**
-1. **Recover the ball identity through the goal crowd**, or judge the goal purely
-   from the ball's *pre-occlusion* trajectory (project the last clear positions
-   through the occluder into the mouth). Until then, crowd goals stay "unconfirmed".
-2. Then step 5 (stats).
+**Still NOT working / the one real blocker:** at ~10 px, the ball at the goal is
+**ambiguous with the keeper's feet/shoes** — I checked: the real ball is detectable
+(0.80 conf, on your label) but the keeper's feet score the same, even across multiple
+zoom scales. I also **tried image enhancers** (the idea you suggested): cubic/lanczos/
+CLAHE/unsharp/denoise — they do **not** separate the two (ball ~0.57 vs feet ~0.57–0.61
+under every variant; CLAHE actually hurts). So it's the **model can't tell a ball from
+feet at ~10 px**, not image quality. The real fix is a **proper ball retrain with feet/
+keeper as hard negatives on a curated goal-scrum set** (needs a real new label batch)
+**or a closer camera**. So:
+1. **Either** a small **ball retrain** — I'd take ~15–20 frames from your wide
+   view near the goal and you click the ball (small batch, per your preference);
+   **or**
+2. **Move on to step 5 (stats)** — possession/heatmaps/shots from the (solid) player
+   metre positions — and leave crowd goals honestly "unconfirmed" for now.
 
-**No action from you needed.** Your original trace already had the goal frames, and
-they are accurate enough — no re-trace required.
+**Step 5 started (this session):** new `stats180.py` turns a VR180 track into a
+**pitch heatmap** on a real-dimension pitch — **demonstrated on a 37 s open-play
+stretch** (`out/_stats_heatmap.jpg`): play concentrates around midfield and the
+attacking penalty box, exactly as expected. It also computes per-player distance and,
+when kits cluster cleanly, a team split + possession. On this clip, though, **track
+IDs fragment badly** (~1,800 teleport steps rejected) and the two kits don't separate
+automatically, so **per-player distance is rough and team/possession are flagged
+unreliable** (not shown as fact). So: **heatmap is solid; finer per-player/team stats
+need better track-ID continuity (and clean kit separation or user-assigned teams) —
+that's the next analytics work.**
+
+**No action needed to keep going** — the stats side needs nothing from you. The ball
+retrain path would need those ~15–20 goal-scrum labels; your pitch trace is fine.
 
 ✅ **Step 1 done** — virtual follow-camera + MP4 built and verified (clean perspective
 view that pans to the action; new video in the app).
@@ -92,7 +113,7 @@ pitch on your frame — if they sit on the painted lines, it's good. No action f
 | 2 | **Run the pipeline on all your clips** (night, stereo, portrait, wide) and fix the cheap failures | me | ✅ **Done** |
 | 3 | **Make calibration easier + more accurate** | me + your camera specs | ✅ **Done** — your specs are optional now; the spans are solved from the pitch |
 | 4 | **Ball near goals / goal detection** — must work from the normal match camera (not behind-goal) | me | **Box on goal ✅, honest ball marker ✅; event still UNCONFIRMED** — goal box now anchored to the painted goal (tracked trace, score 0.94), marker says "ball lost" in the crowd; but the ball is occluded at the line so a goal is only a *candidate*. Next: recover ball identity through the crowd |
-| 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | after 3/4 |
+| 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | **Started** — pitch heatmap works (`stats180.py`, shown on 37 s open play); per-player distance + team/possession blocked by track-ID fragmentation & kit separation. Next: track-ID continuity + app wiring |
 
 ## The few things I actually need from you (only when listed)
 
