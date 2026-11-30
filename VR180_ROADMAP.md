@@ -284,10 +284,22 @@ midfield and the attacking penalty box — plausible. **Limits exposed:** (a) pl
 **track IDs fragment badly** on the far touchline (≈1,800 implausible "teleport" steps
 across the clip were rejected by a 12 m/s gate), so per-player distance is rough;
 (b) the two kits don't separate by Lab-colour KMeans here (41 vs 7 imbalance), so
-team split + possession are flagged unreliable and withheld. **Next analytics work:**
-track-ID continuity (Re-ID across the far field), then kit separation / user-assigned
-teams, then wire heatmap+stats into app180. The heatmap itself needs no ID continuity
-and is robust.
+team split + possession are flagged unreliable and withheld. The heatmap itself needs
+no ID continuity and is robust.
+
+**Track-ID continuity fix (same session, measured on 120 frames @300 s).** Two real
+tracker defects: (1) `player_tracker._assign_stable_ids` → `_match_lost` could assign
+the **same stable id to several detections in one frame** (a lost track was never
+marked consumed; with `frame=None` matching is position-only), producing duplicate
+ids/frame; (2) `vr180_pipeline` called `tracker.update(d, frame=None)`, so the
+**appearance Re-ID (jersey HSV) was disabled** — re-id was position-only. Fixes: a
+`used` set + `exclude` arg make ids unique per frame (`test_tracker_unique_ids.py`);
+and the content frame is now passed so Re-ID runs. Measured on the same 120 frames:
+duplicate-id entries **132→0**, unique ids 42→**38** (older code showed 28 but with 132
+duplicates masking distinct players). Fragmentation/jitter on the far field persists —
+per-player distance stays approximate; a tiny-far-player appearance model or better
+detection is the deeper fix. (Post-hoc track stitching was prototyped and dropped: it
+over-fragmented vs the noisy far positions.)
 
 **=== SESSION 2026-11-27 — STEP 4: GOAL ANCHOR, LOCK-ON, GOAL ENTRY ===**
 Working under the product constraint (normal wide camera, [[product-camera-setup]]).

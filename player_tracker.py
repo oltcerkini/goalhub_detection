@@ -196,21 +196,27 @@ class PlayerTracker:
 
     def _assign_stable_ids(self, tracked, byte_ids, appearances):
         stable_ids = []
+        used = set()                    # a stable id may appear AT MOST ONCE per frame
         for i, bid in enumerate(byte_ids):
+            sid = None
             if bid in self._byte_to_stable:
-                stable_ids.append(self._byte_to_stable[bid])
-                continue
-
-            # New ByteTrack ID — try re-identifying a lost track
-            matched = self._match_lost(tracked.xyxy[i], appearances[i])
-            if matched is not None:
-                self._byte_to_stable[bid] = matched
-                stable_ids.append(matched)
-            else:
-                new_id = self._next_id
-                self._next_id += 1
-                self._byte_to_stable[bid] = new_id
-                stable_ids.append(new_id)
+                cand = self._byte_to_stable[bid]
+                if cand not in used:
+                    sid = cand
+            if sid is None:
+                # New ByteTrack ID — try re-identifying a lost track. Exclude ids
+                # already taken this frame so two detections cannot both claim the
+                # same lost track (that produced duplicate ids per frame).
+                matched = self._match_lost(tracked.xyxy[i], appearances[i], exclude=used)
+                if matched is not None:
+                    self._byte_to_stable[bid] = matched
+                    sid = matched
+                else:
+                    sid = self._next_id
+                    self._next_id += 1
+                    self._byte_to_stable[bid] = sid
+            used.add(sid)
+            stable_ids.append(sid)
 
         return stable_ids
 
@@ -229,11 +235,12 @@ class PlayerTracker:
         union = area_a + area_b - inter
         return inter / union if union > 0 else 0.0
 
-    def _match_lost(self, bbox, appearance):
+    def _match_lost(self, bbox, appearance, exclude=()):
         """Find the best recently-lost track matching this detection.
 
         Uses IOU (primary during occlusion) + appearance similarity + position proximity.
-        Returns stable track ID or None.
+        `exclude` = ids already assigned this frame (so one lost track cannot be
+        reclaimed by two detections). Returns stable track ID or None.
         """
         cx = (float(bbox[0]) + float(bbox[2])) / 2
         cy = (float(bbox[1]) + float(bbox[3])) / 2
@@ -242,6 +249,8 @@ class PlayerTracker:
         best_score = -float("inf")
 
         for sid, info in self._tracks.items():
+            if sid in exclude:
+                continue
             if info["missed"] == 0:
                 continue
             if info["missed"] > self.max_missed:

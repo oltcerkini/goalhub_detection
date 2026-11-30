@@ -69,11 +69,15 @@ keeper as hard negatives on a curated goal-scrum set** (needs a real new label b
 stretch** (`out/_stats_heatmap.jpg`): play concentrates around midfield and the
 attacking penalty box, exactly as expected. It also computes per-player distance and,
 when kits cluster cleanly, a team split + possession. On this clip, though, **track
-IDs fragment badly** (~1,800 teleport steps rejected) and the two kits don't separate
-automatically, so **per-player distance is rough and team/possession are flagged
-unreliable** (not shown as fact). So: **heatmap is solid; finer per-player/team stats
-need better track-ID continuity (and clean kit separation or user-assigned teams) —
-that's the next analytics work.**
+IDs fragment** and the two kits don't separate automatically, so **per-player distance
+is rough and team/possession are flagged unreliable** (not shown as fact). **Track-ID
+fix shipped this session:** the player tracker was giving one id to **several
+detections in the same frame** (a bug) and its appearance Re-ID was **disabled**
+(`frame=None`). Fixed both — duplicate-id entries **132→0** on a 120-frame test and
+fragments dropped (42→38 ids). Far-field fragmentation/jitter still limits per-player
+distance, so the **heatmap stays the solid stat**; per-player/team stats stay
+approximate and are labelled so. Next: tiny-far-player Re-ID and/or wire the heatmap
+into the app.
 
 **No action needed to keep going** — the stats side needs nothing from you. The ball
 retrain path would need those ~15–20 goal-scrum labels; your pitch trace is fine.
@@ -116,7 +120,7 @@ pitch on your frame — if they sit on the painted lines, it's good. No action f
 | 2 | **Run the pipeline on all your clips** (night, stereo, portrait, wide) and fix the cheap failures | me | ✅ **Done** |
 | 3 | **Make calibration easier + more accurate** | me + your camera specs | ✅ **Done** — your specs are optional now; the spans are solved from the pitch |
 | 4 | **Ball near goals / goal detection** — must work from the normal match camera (not behind-goal) | me | **Box on goal ✅, honest ball marker ✅; event still UNCONFIRMED** — goal box now anchored to the painted goal (tracked trace, score 0.94), marker says "ball lost" in the crowd; but the ball is occluded at the line so a goal is only a *candidate*. Next: recover ball identity through the crowd |
-| 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | **Started** — pitch heatmap works (`stats180.py`, shown on 37 s open play); per-player distance + team/possession blocked by track-ID fragmentation & kit separation. Next: track-ID continuity + app wiring |
+| 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | **Started** — pitch heatmap works (`stats180.py`); fixed a player duplicate-ID bug + re-enabled appearance Re-ID (dup ids **132→0**, fewer fragments). Far-field fragmentation/jitter still limits per-player distance & team/possession. Next: tiny-far-player Re-ID + wire heatmap into app |
 
 ## The few things I actually need from you (only when listed)
 

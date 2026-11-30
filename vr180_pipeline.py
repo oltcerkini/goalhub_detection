@@ -412,7 +412,11 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             d = sv.Detections(xyxy=np.array([m["bbox"] for m in merged], float),
                               confidence=np.array([m["conf"] for m in merged], float),
                               class_id=np.zeros(len(merged), int))
-            tr = tracker.update(d, frame=None, strict_iou=False)
+            # Pass the content frame so the tracker's appearance Re-ID (jersey HSV)
+            # runs — without it, re-identification is position-only and far players
+            # fragment into new ids whenever the detector blinks.
+            _tframe = proc if proc.shape[:2] == (H, W) else cv2.resize(proc, (W, H))
+            tr = tracker.update(d, frame=_tframe, strict_iou=False)
             if tr is not None and tr.tracker_id is not None:
                 for i in range(len(tr)):
                     tid = int(tr.tracker_id[i])
