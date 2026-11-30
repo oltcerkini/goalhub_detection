@@ -46,23 +46,25 @@ help), so I'm **not** claiming automatic goal confirmation works. I started **St
   (a *candidate*, not a confirmed goal). So the app shows **0 confirmed goals** for
   this clip. That is the honest result given the ball is occluded at the line.
 
-**Still NOT working / the one real blocker:** at ~10 px, the ball at the goal is
-**ambiguous with the keeper's feet/shoes** — I checked: the real ball is detectable
-(0.80 conf, on your label) but the keeper's feet score the same, even across multiple
-zoom scales. I also **tried image enhancers** (the idea you suggested): cubic/lanczos/
-CLAHE/unsharp/denoise — they do **not** separate the two (ball ~0.57 vs feet ~0.57–0.61
-under every variant; CLAHE actually hurts). So it's the **model can't tell a ball from
-feet at ~10 px**, not image quality. The real fix is a **proper ball retrain with feet/
-keeper as hard negatives on a curated goal-scrum set** (needs a real new label batch)
-**or a closer camera**. So:
-1. **Either** a small **ball retrain** — **the label batch is READY** in
-   `annotation_goal_retrain/` (15 goal-scrum frames). To do it: open
-   `annotation_goal_retrain/annotate.html` in a browser → **Load JSON** →
-   `ball_gt_starter.json` (pre-fills the 2 frames we already know) → click the ball
-   on the other 13 (magnifier helps; `x` = no ball visible) → **Save JSON**. Hand me
-   that file and I'll retrain; **or**
-2. **Move on to step 5 (stats)** — possession/heatmaps/shots from the (solid) player
-   metre positions — and leave crowd goals honestly "unconfirmed" for now.
+**Still NOT working / the one real blocker:** at ~10 px in the 180 fisheye far goal,
+the ball is **ambiguous with the keeper's feet/shoes**. Tested and ruled out this
+session (all measured): classical enhancers (cubic/lanczos/CLAHE/unsharp/denoise) and
+**real AI super-resolution (EDSR 4×)** — ball conf **0.81→0.82**, no gain; multi-scale
+consensus (ball in 4/5 scales, the FP in 5/5); tracking-gate sweeps (default already
+best); a **tiny fine-tune on 11 verified goal frames collapsed the model** (open-play
+0.9→0.5/0.0); and **auto-labeling is unusable** — it latched ad-board "0"s, line
+marks, and players' bodies (circular: it uses the same confused detector). Also
+confirmed the model was **already trained on ~200k+ pseudo-labeled frames**
+(YouTube/DJI/public, rounds 3→7) — so it is NOT a data-volume problem.
+
+**So there are only two real levers:** (a) a **human-verified** ball dataset
+(semi-auto: I prep candidate crops, you approve/reject) — the honest version of
+"more data + train"; or (b) a **closer camera** (bigger ball, no crowd ambiguity) —
+the guaranteed fix.
+
+**TOMORROW: high-level research** on which ball strategy to commit to — verify-label
+dataset campaign vs closer-cam product decision vs alternative detectors/approaches —
+*before* spending more effort. The working state below is preserved and committed.
 
 **Step 5 started (this session):** new `stats180.py` turns a VR180 track into a
 **pitch heatmap** on a real-dimension pitch — **demonstrated on a 37 s open-play

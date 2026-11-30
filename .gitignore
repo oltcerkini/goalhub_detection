@@ -39,3 +39,10 @@ annotation/frames/
 # UI walkthrough / probe artifacts
 screenshots/
 equirect_test/*.png
+
+# Ball-retrain / SR experiment artifacts (2026-11-30; local only, not shipped)
+.venv_sr/
+ball_autolabel/
+ball_180/
+ball_mined/
+ball_goal_ft/

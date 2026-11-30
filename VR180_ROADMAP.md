@@ -263,11 +263,27 @@ a curated goal-scrum set — needs new labels; a quick fine-tune on the ~9 exist
 labels won't move an 82k-image-trained model — or a closer camera.** See
 [[ball_dataset_coco_pseudolabels]]. Crowd goals therefore stay *candidates* (honest).
 
-**Still open.** (a) small ball retrain on ~15–20 goal-region labels to separate the
-ball from players' shoes, then re-run the goal stage; or (b) proceed to step 5 (stats)
-and leave crowd goals honestly unconfirmed. Artifacts: `out/_goal_fixed.mp4` (annotated clip),
-`out/_goal_visual2.jpg` (corrected montage), `out/_goal_moment2.py`,
-`out/_goal_anchor`/`out/_test_anchor.py`, `out/_finalize_goals.py`.
+**AI super-resolution tested — also does NOT help (measured).** Ran real EDSR 4×
+(eugenesiow/edsr-base) in an **isolated venv** (the pip that provides it forces numpy 2
+which would break the TRT pipeline; main env kept on numpy 1.26.4). Feeding the EDSR
+crop vs a bicubic crop to the detector: open-play ball conf **0.81 → 0.82**; the goal
+hard crop found nothing either way. SR sharpens the ball and the non-ball blobs
+*equally* and adds no information at ~10 px, so detection is unchanged. (A prior
+`pip install super-image` briefly bumped numpy to 2.4.6 → reverted to 1.26.4; engine
+re-verified working. `auto_label_ball.py`, `mine_ball_crops.py`, `out/_sr_*` = the
+experiment, local only.)
+
+**Prior ball training was already huge.** The deployed model came from iterative
+**semi-supervised pseudo-labeling rounds 3→7** over ~**207k YouTube pseudo frames +
+214k raw + DJI drone + Soccana/Roboflow/Keremberke** (`semi_supervised_data/`,
+`ball_dataset/` 82k, `train_round3..7.py`, weights under `runs/detect/`). So more
+volume is not the gap; the far-goal 10 px + pseudo-label circularity is.
+**Auto-labeling was tried and is unusable** — the tracker latched ad-board "0"s,
+pitch-line marks and players' bodies (it uses the same confused detector to make
+labels). A **tiny fine-tune on the 11 verified goal frames collapsed** the model
+(open-play 0.9→0.5/0.0). Verified labels (human approve/reject) or a closer camera are
+the only real levers. **2026-11-30 STOP → tomorrow: high-level research** on which ball
+strategy to commit to. Artifacts: `out/_goal_fixed.mp4`, `out/_goal_visual2.jpg`.
 
 **Retrain label batch prepared (`annotation_goal_retrain/`).** 15 goal-scrum frames
 (1278–1289 s, raw 4K, reusing `annotate.html`) with `ball_gt_starter.json` pre-filling
