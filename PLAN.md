@@ -55,9 +55,12 @@ under every variant; CLAHE actually hurts). So it's the **model can't tell a bal
 feet at ~10 px**, not image quality. The real fix is a **proper ball retrain with feet/
 keeper as hard negatives on a curated goal-scrum set** (needs a real new label batch)
 **or a closer camera**. So:
-1. **Either** a small **ball retrain** — I'd take ~15–20 frames from your wide
-   view near the goal and you click the ball (small batch, per your preference);
-   **or**
+1. **Either** a small **ball retrain** — **the label batch is READY** in
+   `annotation_goal_retrain/` (15 goal-scrum frames). To do it: open
+   `annotation_goal_retrain/annotate.html` in a browser → **Load JSON** →
+   `ball_gt_starter.json` (pre-fills the 2 frames we already know) → click the ball
+   on the other 13 (magnifier helps; `x` = no ball visible) → **Save JSON**. Hand me
+   that file and I'll retrain; **or**
 2. **Move on to step 5 (stats)** — possession/heatmaps/shots from the (solid) player
    metre positions — and leave crowd goals honestly "unconfirmed" for now.
 

@@ -269,6 +269,12 @@ and leave crowd goals honestly unconfirmed. Artifacts: `out/_goal_fixed.mp4` (an
 `out/_goal_visual2.jpg` (corrected montage), `out/_goal_moment2.py`,
 `out/_goal_anchor`/`out/_test_anchor.py`, `out/_finalize_goals.py`.
 
+**Retrain label batch prepared (`annotation_goal_retrain/`).** 15 goal-scrum frames
+(1278–1289 s, raw 4K, reusing `annotate.html`) with `ball_gt_starter.json` pre-filling
+the two frames already ground-truthed (t=1283, 1287; verified the prefilled points sit
+on the ball). User labels the other 13 → `ball_gt.json`; then convert point→box, fine-
+tune with feet as hard negatives, export, and measure the keeper-feet FP on the clip.
+
 **Step 5 start — analytics from metre positions (`stats180.py`).** New module reads a
 vr180_pipeline track JSON and produces a **pitch heatmap** on a real-dimension pitch
 (from player `pitch_m`), plus per-player distance and (optional) team split + possession.

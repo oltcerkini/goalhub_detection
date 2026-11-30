@@ -1,0 +1,39 @@
+{
+ "clip": "barca_goals",
+ "annotations": [
+  {
+   "frame": 3,
+   "dual": false,
+   "candidate": null,
+   "label": {
+    "x": 2802.1071481276053,
+    "y": 1043.0745172743948,
+    "vis4k": true,
+    "vis1024": false,
+    "conf4k": 0,
+    "conf1024": 0,
+    "occluded": false,
+    "moving": true,
+    "none": false,
+    "third": "far"
+   }
+  },
+  {
+   "frame": 11,
+   "dual": false,
+   "candidate": null,
+   "label": {
+    "x": 3146.4353476625683,
+    "y": 1074.1476841047083,
+    "vis4k": true,
+    "vis1024": false,
+    "conf4k": 0,
+    "conf1024": 0,
+    "occluded": false,
+    "moving": true,
+    "none": false,
+    "third": "far"
+   }
+  }
+ ]
+}
