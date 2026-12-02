@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Calibration interior points</title>
+<style>
+ body{font-family:monospace;background:#111;color:#eee;margin:8px}
+ #wrap{position:relative;display:inline-block;max-width:100%}
+ img{display:block;max-width:100%;height:auto;user-select:none}
+ canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+ #hud{margin:6px 0}
+ button{padding:4px 10px;margin-right:6px}
+ #json{width:100%;height:90px;background:#000;color:#0f0;border:1px solid #333}
+</style></head>
+<body>
+<div id="hud"><b id="prompt">Loading…</b> &nbsp; <span id="prog"></span></div>
+<div id="wrap"><img id="img" src="out/_calib_frame.jpg"><canvas id="cv"></canvas></div>
+<div id="hud">
+ <button id="reset">Reset</button>
+ <button id="save">Download calib_points.json</button>
+</div>
+<textarea id="json" readonly></textarea>
+<script>
+const LABELS=[
+ ['center_spot','CENTRE SPOT (kick-off point)'],
+ ['circle_top','centre circle — TOP point'],
+ ['circle_right','centre circle — RIGHT point'],
+ ['circle_bottom','centre circle — BOTTOM point'],
+ ['circle_left','centre circle — LEFT point'],
+ ['penalty_left','penalty spot — LEFT goal'],
+ ['penalty_right','penalty spot — RIGHT goal'],
+];
+const img=document.getElementById('img'), cv=document.getElementById('cv');
+const ctx=cv.getContext('2d'); let pts=[];
+function nat(){return [img.naturalWidth,img.naturalHeight];}
+function sync(){const [w,h]=nat(); cv.width=w; cv.height=h; draw();}
+function draw(){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.lineWidth=6; ctx.font='34px monospace';
+  pts.forEach((p,i)=>{
+    ctx.strokeStyle='#00e5ff'; ctx.beginPath(); ctx.arc(p.x,p.y,16,0,7); ctx.stroke();
+    ctx.fillStyle='#ff0'; ctx.fillText((i+1)+':'+LABELS[i][0], p.x+22, p.y-18);
+  });
+  document.getElementById('json').value=JSON.stringify({points:pts},null,1);
+}
+function hud(){
+  const n=pts.length;
+  document.getElementById('prog').textContent=`(${n}/${LABELS.length})`;
+  document.getElementById('prompt').textContent = n<LABELS.length ? 'Click: '+LABELS[n][1] : 'Done — download JSON';
+}
+img.onload=()=>{sync();hud();};
+cv.addEventListener('click',e=>{
+  if(pts.length>=LABELS.length) return;
+  const r=img.getBoundingClientRect(); const [w,h]=nat();
+  const x=(e.clientX-r.left)*w/r.width, y=(e.clientY-r.top)*h/r.height;
+  pts.push({label:LABELS[pts.length][0],x:+x.toFixed(1),y:+y.toFixed(1)});
+  draw();hud();
+});
+document.getElementById('reset').onclick=()=>{pts=[];draw();hud();};
+document.getElementById('save').onclick=()=>{
+  const blob=new Blob([JSON.stringify({points:pts},null,1)],{type:'application/json'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download='calib_points.json'; a.click();
+};
+hud();
+</script>
+</body></html>

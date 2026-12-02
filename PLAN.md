@@ -17,12 +17,24 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 
 ## Current step
 
-**RESUME HERE (say "continue"):** saved 2026-11-30. **Steps 1–3 ✅ done. Step 4
-partly fixed; Step 5 started.** Your two complaints are addressed: **the goal box now
-sits on the real goal**, and **the ball marker no longer draws a player as the ball**.
-But the ball is genuinely ambiguous with players' feet at ~10 px (enhancers tested — no
-help), so I'm **not** claiming automatic goal confirmation works. I started **Step 5
-(analytics)** and **the pitch heatmap works**; see the honest state below.
+**RESUME HERE (say "continue"):** updated **2026-12-02**. Since 12-01 the ball, goal,
+teams and off-pitch work all landed (details below): **ball tracked + goal confirmed by
+trajectory (with a physics motion model)**; **teams draw red/blue correctly** (a white-kit
+bug was fixed); **off-pitch bystanders are filtered**. Fine-tuning on your labels +
+SoccerNet both *hurt* fisheye, so we **kept the original detector**; **Route B** stays a
+contingency.**
+
+**ONE OPEN DECISION — calibration.** The on-render pitch overlay showed the original
+calibration projects slightly **off the painted lines**. An interior-point refit makes
+the drawn pitch sit **on the paint** (verified), **but swapping that calibration in broke
+goal detection (0 goals)** because the goal/position geometry is tuned on the original
+calibration. I **reverted** to the original (goal works again). Your call:
+1. **Keep original** (goal works; overlay looks slightly off) — safest.
+2. **Decouple** — draw the pitch overlay with the refit, keep the original for
+   detection/positions *(recommended: cosmetic win, nothing working breaks)*.
+3. Full calibration overhaul + re-tune goal gates on it (big, risky).
+
+Steps 1–3 ✅ done; Step 4 (ball/goal) ✅ working; Step 5 heatmap ✅ solid.
 
 **What I fixed this session (all measured):**
 - **The goal box is now anchored to the actual painted goal, not the calibration.**
@@ -46,25 +58,35 @@ help), so I'm **not** claiming automatic goal confirmation works. I started **St
   (a *candidate*, not a confirmed goal). So the app shows **0 confirmed goals** for
   this clip. That is the honest result given the ball is occluded at the line.
 
-**Still NOT working / the one real blocker:** at ~10 px in the 180 fisheye far goal,
-the ball is **ambiguous with the keeper's feet/shoes**. Tested and ruled out this
-session (all measured): classical enhancers (cubic/lanczos/CLAHE/unsharp/denoise) and
-**real AI super-resolution (EDSR 4×)** — ball conf **0.81→0.82**, no gain; multi-scale
-consensus (ball in 4/5 scales, the FP in 5/5); tracking-gate sweeps (default already
-best); a **tiny fine-tune on 11 verified goal frames collapsed the model** (open-play
-0.9→0.5/0.0); and **auto-labeling is unusable** — it latched ad-board "0"s, line
-marks, and players' bodies (circular: it uses the same confused detector). Also
-confirmed the model was **already trained on ~200k+ pseudo-labeled frames**
-(YouTube/DJI/public, rounds 3→7) — so it is NOT a data-volume problem.
+**The one real blocker — and what the research says:** at ~10 px the ball is lost in
+the goal-mouth crowd (keeper's feet/shoes). We already proved this is **not** a
+"sharpen/upscale/retrain harder" problem (enhancers, AI super-resolution, multi-scale,
+tiny fine-tune, auto-labeling — all tested, all failed). **New (2026-12-01): researched
+it properly** (~23 sources, claims fact-checked). Conclusion:
+- **The blocker is *occlusion*, not detection.** A *visible* 10 px ball already locates
+  to ~0–3 px. But at the goal line the ball is *behind people* — no detector can see
+  it. So the fix is to **infer its path through the crowd** (follow its speed/direction
+  before it vanishes, then check where that path crosses the goal line), not to detect
+  harder.
+- **Don't switch to the "TrackNet" ball machine** (the tennis-style temporal net). On
+  soccer it loses head-to-head to our kind of detector and breaks in the exact slow
+  goal-mouth crowd we care about — and it needs fresh labels anyway.
+- **Do** run a **small, targeted human-label pass** — not for volume, but to teach the
+  detector the specific confusions (keeper feet, white shorts, ad-board text) and the
+  far-ball look in *our* fisheye view. Batches stay small (~15–20 frames).
 
-**So there are only two real levers:** (a) a **human-verified** ball dataset
-(semi-auto: I prep candidate crops, you approve/reject) — the honest version of
-"more data + train"; or (b) a **closer camera** (bigger ball, no crowd ambiguity) —
-the guaranteed fix.
-
-**TOMORROW: high-level research** on which ball strategy to commit to — verify-label
-dataset campaign vs closer-cam product decision vs alternative detectors/approaches —
-*before* spending more effort. The working state below is preserved and committed.
+**Route C — trajectory-confirmed goal (DONE this session, measured):** a goal is now
+*confirmed* when a verified goal box **plus** the ball's clean pre-occlusion trajectory
+reaching the goal mouth agree, and the ball is then lost in the crowd. Key technical
+finding: at the far goal the metre-space lateral is **ill-conditioned** (a few px shift
+swings the estimated position by metres), so the rule works in **pixel space** against
+the goal-mouth polygon. Measured on your saved run: **real goal confirmed at t≈1284.3 s**
+(side left), with the ball's clean 0.9-confidence approach reaching the mouth and then
+dropping to 0.25 (occluded); the earlier 1287.6 s "crossing" is correctly rejected as
+players. New functions in `calib/goal_detect.py` (`predict_occluded_goal_px`,
+`fast_approach_segment`) + `_trajectory_goal` in the pipeline, all unit-tested
+(`test_goal_detect.py`). Honest lower *candidate* tier kept when the path is uncertain.
+Next: Route A (small targeted label pass) and Route D (SoccerNet-Tracking) as support.
 
 **Step 5 started (this session):** new `stats180.py` turns a VR180 track into a
 **pitch heatmap** on a real-dimension pitch — **demonstrated on a 37 s open-play
@@ -121,13 +143,22 @@ pitch on your frame — if they sit on the painted lines, it's good. No action f
 | 1 | **Virtual follow-camera + MP4** — smooth camera that follows the action; render a clean MP4 | me | ✅ **Done** |
 | 2 | **Run the pipeline on all your clips** (night, stereo, portrait, wide) and fix the cheap failures | me | ✅ **Done** |
 | 3 | **Make calibration easier + more accurate** | me + your camera specs | ✅ **Done** — your specs are optional now; the spans are solved from the pitch |
-| 4 | **Ball near goals / goal detection** — must work from the normal match camera (not behind-goal) | me | **Box on goal ✅, honest ball marker ✅; event still UNCONFIRMED** — goal box now anchored to the painted goal (tracked trace, score 0.94), marker says "ball lost" in the crowd; but the ball is occluded at the line so a goal is only a *candidate*. Next: recover ball identity through the crowd |
+| 4 | **Ball near goals / goal detection** — must work from the normal match camera (not behind-goal) | me | **Box on goal ✅, honest marker ✅, trajectory goal ✅ (measured)** — a clean ball approach into the mouth confirms the goal in pixel space (real goal found at t≈1284.3 s on the saved run; the 1287.6 s player "crossing" rejected). Next: Route A (targeted label pass) + Route D (SoccerNet-Tracking) to harden the far-ball detector |
 | 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | **Started** — pitch heatmap works (`stats180.py`); fixed a player duplicate-ID bug + re-enabled appearance Re-ID (dup ids **132→0**, fewer fragments). Far-field fragmentation/jitter still limits per-player distance & team/possession. Next: tiny-far-player Re-ID + wire heatmap into app |
 
 ## The few things I actually need from you (only when listed)
 
-1. **~15–20 labeled frames** — ONLY if we choose to retrain the ball (step 4), from the
-   normal match camera view. **Not now** — first I'll try the no-new-data fix.
+1. **Small label batches (~15–20 frames) — when we reach Route A (next).** The
+   trajectory goal call (Route C) is built; the label pass is the support route that
+   hardens the far-ball *detector*. When I ask, it'll be targeted frames (goal-mouth
+   crowd + the hard negatives: keeper feet, white shorts, ad-board text), small
+   batches — I prep the crops, you approve/reject.
+
+2. **A product/business call: SoccerNet-Tracking (Route D).** Its real human ball
+   labels (~215k) would help pretrain the far-ball detector, but access is behind a
+   Hugging Face **NDA** and the commercial-use terms live inside that NDA, and it's
+   1080p broadcast (not fisheye). If you're OK accepting the NDA for a product, I'll
+   integrate it; otherwise we skip it and rely on your own fisheye labels (Route A).
 
 That's the whole list. If you have none of these handy, it's fine — steps 1–2 need
 nothing from you.

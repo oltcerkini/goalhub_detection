@@ -30,90 +30,89 @@ class TeamClassifier:
         self._labels = {}
 
     def sample(self, frame, track_id, bbox, frame_idx):
-        """Sample HSV centre-torso, store per-frame mean for this track."""
+        """Sample centre-torso kit colour (BGR mean), EXCLUDING pitch grass and
+        deep shadow — so white kits are captured too (a saturation mask would drop
+        white and break a white-vs-coloured team split)."""
+        import cv2
         if frame_idx not in self._frame_data:
             self._frame_data[frame_idx] = {}
-
         if len(self._frame_data) > 0 and frame_idx % self.sample_every != 0:
             return
 
-        x1, y1, x2, y2 = bbox
-        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = (int(v) for v in bbox)
+        fh, fw = frame.shape[:2]
         x1, y1 = max(0, x1), max(0, y1)
-        x2, y2 = min(w, x2), min(h, y2)
+        x2, y2 = min(fw, x2), min(fh, y2)
         if x2 <= x1 or y2 <= y1:
             return
-
-        torso_top = y1 + int((y2 - y1) * self.torso_ratio[0])
-        torso_bot = y1 + int((y2 - y1) * self.torso_ratio[1])
-        if torso_bot <= torso_top:
+        tt = y1 + int((y2 - y1) * self.torso_ratio[0])
+        tb = y1 + int((y2 - y1) * self.torso_ratio[1])
+        if tb <= tt:
             return
-
-        torso = frame[torso_top:torso_bot, x1:x2]
+        torso = frame[tt:tb, x1:x2]
         if torso.size == 0:
             return
-
-        import cv2
         if self.sample_gamma != 1.0:
             inv = 1.0 / self.sample_gamma
-            table = np.array([(i / 255.0) ** inv * 255 for i in range(256)], dtype=np.uint8)
-            torso = cv2.LUT(torso, table)
+            tbl = np.array([(i / 255.0) ** inv * 255 for i in range(256)], np.uint8)
+            torso = cv2.LUT(torso, tbl)
 
-        hsv = cv2.cvtColor(torso, cv2.COLOR_BGR2HSV)
-        cy, cx = hsv.shape[0] // 2, hsv.shape[1] // 2
-        crop = hsv[cy // 2:cy + cy // 2, cx // 2:cx + cx // 2]
-        if crop.size == 0:
-            crop = hsv
-
-        pixels = crop.reshape(-1, 3).astype(np.float32)
-
-        mask = pixels[:, 1] > self.sat_thresh
-        coloured = pixels[mask]
-        if len(coloured) < 5:
+        hsv = cv2.cvtColor(torso, cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(np.float32)
+        bgr = torso.reshape(-1, 3).astype(np.float32)
+        h, s, v = hsv[:, 0], hsv[:, 1], hsv[:, 2]
+        grass = (h >= 30) & (h <= 95) & (s > 45)        # pitch green
+        keep = (~grass) & (v > 45)                      # white+coloured kits, no grass/shadow
+        if int(keep.sum()) < 5:
             return
-        if len(coloured) > 100:
-            idxs = np.random.choice(len(coloured), 100, replace=False)
-            coloured = coloured[idxs]
+        kit = bgr[keep]
+        if len(kit) > 200:
+            kit = kit[np.random.choice(len(kit), 200, replace=False)]
+        self._frame_data[frame_idx][track_id] = kit.mean(axis=0)    # BGR mean
 
-        # Per-frame mean colour for this track
-        self._frame_data[frame_idx][track_id] = coloured.mean(axis=0)
-
-    def cluster(self):
-        """Compute per-track MEDIAN across all frames, then single KMeans."""
-        # Build per-track list of per-frame mean colours
+    def cluster(self, outlier_k=2.6, outlier_min=70.0):
+        """Median kit colour (BGR) per track -> KMeans(2) (no hue-wrap, so a white
+        kit separates from a coloured one). Team colours are oriented by luminance
+        so the mapping is stable across re-clusters (no flicker). Strong colour
+        outliers become 'Other' (referee/keeper/staff)."""
         track_frames = defaultdict(list)
-        for frame_idx, tracks in self._frame_data.items():
+        for tracks in self._frame_data.values():
             for tid, colour in tracks.items():
                 track_frames[tid].append(colour)
-
         tids = list(track_frames.keys())
         if len(tids) < 2:
             print(f"  TeamClassifier: not enough tracks ({len(tids)} < 2)")
             return
-
-        # Median across frames for each track — ignores lighting outliers
-        track_feats = {}
-        for tid in tids:
-            arr = np.array(track_frames[tid], dtype=np.float32)
-            track_feats[tid] = np.median(arr, axis=0)
-
-        data = np.array([track_feats[t] for t in tids], dtype=np.float32)
-        # Weighted: Hue×3
-        weighted = data.copy()
-        weighted[:, 0] *= 3.0
-
-        kmeans = KMeans(n_clusters=2, random_state=0, n_init=5).fit(weighted)
-
+        feats = {tid: np.median(np.array(track_frames[tid], float), axis=0) for tid in tids}
+        data = np.array([feats[t] for t in tids], float)        # BGR
+        km = KMeans(n_clusters=2, random_state=0, n_init=5).fit(data)
+        centers = km.cluster_centers_
+        lum = centers.sum(axis=1)                               # brightness
+        order = np.argsort(lum)                                 # dimmer = Team A (stable)
+        team_of = {int(order[0]): "Team A", int(order[1]): "Team B"}
+        d = np.linalg.norm(data - centers[km.labels_], axis=1)
+        thr = {}
+        for c in (0, 1):
+            dc = d[km.labels_ == c]
+            thr[c] = max(outlier_min, (float(np.median(dc)) * outlier_k) if len(dc) else outlier_min)
+        self._labels = {}
         for i, tid in enumerate(tids):
-            c = int(kmeans.labels_[i])
-            self._labels[tid] = "Team A" if c == 0 else "Team B"
-
-        n_a = sum(1 for v in self._labels.values() if v == "Team A")
-        n_b = sum(1 for v in self._labels.values() if v == "Team B")
-        print(f"  TeamClassifier: {n_a} Team A, {n_b} Team B ({len(tids)} tracks)")
+            c = int(km.labels_[i])
+            self._labels[tid] = "Other" if d[i] > thr[c] else team_of[c]
+        na = sum(v == "Team A" for v in self._labels.values())
+        nb = sum(v == "Team B" for v in self._labels.values())
+        no = sum(v == "Other" for v in self._labels.values())
+        print(f"  TeamClassifier: {na} A, {nb} B, {no} other ({len(tids)} tracks)")
 
     def get_team(self, track_id):
         return self._labels.get(track_id, "Unknown")
+
+    @property
+    def sampled_track_ids(self):
+        return {tid for d in self._frame_data.values() for tid in d}
+
+    @property
+    def n_sampled_frames(self):
+        return len(self._frame_data)
 
     @property
     def all_labels(self):

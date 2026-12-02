@@ -39,15 +39,24 @@ from player_tracker import PlayerTracker                    # noqa: E402
 from ball_trail import BallTrailTracker                     # noqa: E402
 from ball_lockon import (BallLockOn, pitch_polygon as calib_pitch_polygon,  # noqa: E402
                          pitch_roi_filter)
-from goal_detect import detect_goal_entries                 # noqa: E402
+from goal_detect import (detect_goal_entries, goal_mouth_polygon,      # noqa: E402
+                         predict_occluded_goal_px, fast_approach_segment,
+                         pitch3d_to_equirect)
 from goal_anchor import GoalAnchor                          # noqa: E402
+from team_classifier import TeamClassifier                  # noqa: E402
 from spherical_projection import equirect_to_perspective    # noqa: E402
+
+# Player box colours (BGR): red = Team A, blue = Team B, yellow = Other
+# (referee/keeper/staff), grey = unknown/unclassified.
+TEAM_BGR = {"Team A": (60, 60, 255), "Team B": (255, 110, 40),
+            "Other": (0, 220, 255), "Unknown": (185, 185, 185)}
 from virtual_camera import compute_camera_pose              # noqa: E402
 
 MODE = "equirect"
 TRACK_VERSION = 1
 BALL_CAND_CONF = 0.03
 PLAYER_CONF = 0.10
+DISPLAY_BALL_CONF = 0.30     # only show a "ball" marker above this local conf
 # ByteTrack's default activation (0.25) drops far players that the tiled
 # detector finds at 0.10-0.25. Activating at 0 -> det_thresh 0.10, so every
 # kept detection can start a track; the hit filter below removes one-frame noise.
@@ -94,6 +103,49 @@ def _ball_identity(event, src_pts, players_by_idx, fps, window=1.2):
             onp += 1
     frac = onp / len(pts)
     return ("lost-in-crowd" if frac >= 0.5 else "ok"), frac
+
+
+def _trajectory_goal(lock_trail, players_by_idx, goal_pose, side, W, H, span, vspan,
+                     fps, box_verified):
+    """Route C: confirm a goal from the ball's clean approach into the goal mouth.
+
+    When the ball is occluded by the crowd exactly at the line, the per-frame
+    identity checks fail and a real goal is demoted to a 'candidate'. Here we take
+    the CLEAN, high-confidence, fast approach, extrapolate it in pixel space
+    (metre-space is ill-conditioned at the far goal), and confirm when it reaches
+    the mouth polygon AND the ball is then lost (low conf / on a player) — i.e.
+    it went into the goal, not across it. Uses the projected mouth polygon.
+    Returns an event dict (same shape as detect_goal_entries) or None.
+    """
+    if goal_pose is None or not lock_trail:
+        return None
+    poly = goal_mouth_polygon(goal_pose, side, W, H, span, vspan)
+
+    def onp(x, y, t):
+        pl = players_by_idx.get(int(round(t * fps))) or []
+        return any(_in_player_body(x, y, q["bbox"]) for q in pl)
+
+    clean = [(t, x, y, c) for (t, x, y, c) in lock_trail if c >= 0.5 and not onp(x, y, t)]
+    seg = fast_approach_segment(clean, fps=fps)
+    if not seg:
+        return None
+    tr = [(x, y, int(round(t * fps)), c) for (t, x, y, c) in seg]
+    ev = predict_occluded_goal_px(tr, poly, side=side, fps=fps)
+    if not ev:
+        return None
+    e = ev[0]
+    t_end = seg[-1][0]
+    # the ball must then be occluded at the mouth — that is what makes it a goal
+    # 'lost into the net' rather than an open pass across the goal area.
+    occluded_after = any(t_end < t <= t_end + 1.5 and (c < 0.4 or onp(x, y, t))
+                         for (t, x, y, c) in lock_trail)
+    e["source"] = "trajectory"
+    e["ball_identity"] = "occluded-at-mouth" if occluded_after else "trajectory-only"
+    e["on_player_frac"] = None
+    e["box_verified"] = bool(box_verified)
+    e["trusted"] = bool(box_verified and occluded_after)
+    e["approach_t"] = float(seg[-1][0])
+    return e
 
 
 ENHANCE = "auto"
@@ -201,7 +253,7 @@ def _transcode_h264(path, verbose=True):
 
 def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=None,
         step=1, ball=True, roi=True, region=None, render=None, follow=None, trace=None,
-        roi_margin_frac=0.20, track_activation=TRACK_ACTIVATION,
+        roi_margin_frac=0.08, track_activation=TRACK_ACTIVATION,
         track_min_hits=TRACK_MIN_HITS, vspan=None, enhance=ENHANCE, verbose=True,
         goals=False):
     # region: pin the content crop [x,y,w,h]. The auto-detector can drift a few px
@@ -270,6 +322,10 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     lock_last_xy = None        # last trustworthy ball position (for "lost" label)
     anchor = None              # paint-anchored goal mouth (traced goal frames)
     anchor_draw = None         # {side: snapped pts} for the render this frame
+    # per-team box colouring: sample jersey colours, cluster into 2 teams once,
+    # then freeze (teams are constant for a match) — avoids colour flicker.
+    team_clf = TeamClassifier() if (render is not None or follow is not None) else None
+    last_cluster_fidx = -(10 ** 9)
     writer = None
     fwriter = None
     cam_yaw, cam_pitch = 0.0, -30.0      # virtual follow-camera state (deg)
@@ -280,6 +336,41 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     roi_poly = None
     trace_poly = None
     roi_mode = None
+    # off-pitch metre bounds (half pitch length/width) + calibrated pitch-line
+    # overlay (project the real pitch lines onto frames so the fit is verifiable
+    # on the paint, like the goal box).
+    pitch_half = None
+    pitch_overlay = None
+    if cal:
+        _pd = cal.get("pitch") or {}
+        pitch_half = (float(_pd.get("length", 105.0)) / 2.0,
+                      float(_pd.get("width", 68.0)) / 2.0)
+        if (cal.get("quality", {}) or {}).get("valid", False):
+            try:
+                _pose = {"P": np.array(cal["camera_pose"]["position_m"], float),
+                         "rvec": np.array(cal["camera_pose"]["rotation_vector"], float)}
+                _L2, _W2 = pitch_half
+                _t = np.linspace(0, 1, 24)
+                _th = np.linspace(0, 2 * np.pi, 64)
+
+                def _seg(x0, z0, x1, z1):
+                    return np.stack([x0 + (x1 - x0) * _t, np.zeros(24),
+                                     z0 + (z1 - z0) * _t], 1)
+                _lines = [_seg(-_L2, -_W2, _L2, -_W2), _seg(_L2, -_W2, _L2, _W2),
+                          _seg(_L2, _W2, -_L2, _W2), _seg(-_L2, _W2, -_L2, -_W2),
+                          _seg(-_L2, 0, _L2, 0),
+                          np.stack([9.15 * np.cos(_th), np.zeros(64),
+                                    9.15 * np.sin(_th)], 1)]
+                pitch_overlay = []
+                for _ln in _lines:
+                    _xs, _ys = pitch3d_to_equirect(_ln, _pose, W, H, span, vspan)
+                    _xs, _ys = np.ravel(_xs), np.ravel(_ys)
+                    _ok = np.isfinite(_xs) & np.isfinite(_ys)
+                    if int(_ok.sum()) >= 2:
+                        pitch_overlay.append(
+                            np.stack([_xs[_ok], _ys[_ok]], 1).astype(np.int32))
+            except Exception:
+                pitch_overlay = None
     t0 = time.time()
     n = 0
     while True:
@@ -344,8 +435,11 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 if rec is not None and rec[4]:
                     lock_trail.append([round(t, 3), round(rec[1], 1),
                                        round(rec[2], 1), round(rec[3], 3)])
-                    lock_draw = (rec[1], rec[2])
-                    lock_last_xy = lock_draw
+                    if rec[3] >= DISPLAY_BALL_CONF:
+                        lock_draw = (rec[1], rec[2])
+                        lock_last_xy = lock_draw
+                    else:
+                        lock_draw = None        # weak detection -> don't claim ball
                 else:
                     lock_draw = None
             elif lock is not None and acq_attempts < 12 and t >= scan_pause_until:
@@ -406,6 +500,21 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 merged = kept
                 roi_mode = "grass"
 
+        # hard off-pitch reject (calibration metres): drop anyone whose ground
+        # point is clearly beyond the touchlines/goal lines — catches people behind
+        # the goal or on the sidelines that slip the pixel ROI.
+        if metric and metric["valid"]:
+            _pd = (cal.get("pitch") or {}) if cal else {}
+            _hl = float(_pd.get("length", 105.0)) / 2.0 + 1.0
+            _hw = float(_pd.get("width", 68.0)) / 2.0 + 1.0
+            _keep = []
+            for _m in merged:
+                _mp = metric["to_pitch"]((_m["bbox"][0] + _m["bbox"][2]) / 2.0,
+                                         _m["bbox"][3])
+                if _mp and abs(_mp[0]) <= _hl and abs(_mp[1]) <= _hw:
+                    _keep.append(_m)
+            merged = _keep
+
         # track
         tracks = []
         if merged:
@@ -434,6 +543,13 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         m = metric["to_pitch"](gx, gy)
                         if m:
                             rec["pitch_m"] = m
+                    # per-track off-pitch reject: a far-field ground point that
+                    # projects well beyond the touchlines/goal lines is a bystander
+                    # or a projection blow-up -> drop it before it is drawn/counted.
+                    if pitch_half is not None and rec.get("pitch_m"):
+                        _x, _z = rec["pitch_m"]
+                        if abs(_x) > pitch_half[0] + 1.0 or abs(_z) > pitch_half[1] + 1.0:
+                            continue
                     tracks.append(rec)
 
         # ball: low-confidence full-frame candidates -> temporal trail tracker
@@ -494,15 +610,28 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             # fixed size, and cv2 silently drops frames whose size differs.
             if vis.shape[1] != W or vis.shape[0] != H:
                 vis = cv2.resize(vis, (W, H), interpolation=cv2.INTER_AREA)
+            if pitch_overlay:                       # calibrated pitch lines on the paint
+                for _pl in pitch_overlay:
+                    cv2.polylines(vis, [_pl], False, (0, 165, 255), 2, cv2.LINE_AA)
+            if team_clf is not None:
+                for p in tracks:
+                    team_clf.sample(vis, p["id"], p["bbox"], fidx)
+                if (team_clf.n_sampled_frames >= 40
+                        and len(team_clf.sampled_track_ids) >= 8
+                        and fidx - last_cluster_fidx >= 96):
+                    team_clf.cluster()          # re-cluster periodically (stable)
+                    last_cluster_fidx = fidx
             for p in tracks:
                 x1, y1, x2, y2 = [int(v) for v in p["bbox"]]
-                cv2.rectangle(vis, (x1, y1), (x2, y2), (60, 220, 130), 2)
-                tag = f'#{p["id"]}'
+                team = team_clf.get_team(p["id"]) if team_clf is not None else "Unknown"
+                col = TEAM_BGR.get(team, TEAM_BGR["Unknown"])
+                cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2)
+                tag = f'#{p["id"]} {team}' if team != "Unknown" else f'#{p["id"]}'
                 if p.get("pitch_m"):
                     tag += f'  {p["pitch_m"][0]:.1f},{p["pitch_m"][1]:.1f} m'
                 org = (x1, max(16, y1 - 6))
                 cv2.putText(vis, tag, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
-                cv2.putText(vis, tag, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55, (60, 220, 130), 1, cv2.LINE_AA)
+                cv2.putText(vis, tag, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 1, cv2.LINE_AA)
             if anchor_draw:
                 # goal mouth anchored to the real painted goal (tracked trace),
                 # drawn ON TOP of the player boxes in a distinct colour so it reads.
@@ -534,6 +663,11 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.putText(vis, "ball lost", (lx + 14, ly + 4),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (140, 140, 140), 1, cv2.LINE_AA)
+            elif lock is not None and lock.state != "locked" and goals:
+                cv2.putText(vis, "ball: searching...", (14, 64),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
+                cv2.putText(vis, "ball: searching...", (14, 64),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 2, cv2.LINE_AA)
             hdr = f'{fidx / fps:6.1f}s   players {len(tracks)}'
             if not (cal and cal.get("quality", {}).get("valid", False)):
                 hdr += "   (no calibration — positions unavailable)"
@@ -623,11 +757,22 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     e["box_verified"] = side in verified_sides
                     e["trusted"] = bool(e["box_verified"] and ident == "ok")
                     side_ev.append(e)
+            # --- Route C: confirm a goal the crowd occludes at the line --------
+            tev = _trajectory_goal(lock_trail, players_by_idx, goal_pose, side,
+                                   W, H, span, vspan, fps,
+                                   box_verified=side in verified_sides)
+            if tev is not None:
+                side_ev.append(tev)
             side_ev.sort(key=lambda e: e["t_start"])
             kept = []
             for e in side_ev:                  # one event per side per ~5 s
                 if kept and abs(e["t_start"] - kept[-1]["t_start"]) < 5.0:
-                    if e["source"] == "lockon" and kept[-1]["source"] != "lockon":
+                    # keep the more trustworthy event; on a tie prefer the
+                    # trajectory confirmation (it survives the crowd occlusion).
+                    if (e["trusted"] and not kept[-1]["trusted"]) or (
+                            e["trusted"] == kept[-1]["trusted"]
+                            and e["source"] == "trajectory"
+                            and kept[-1]["source"] != "trajectory"):
                         kept[-1] = e
                     continue
                 kept.append(e)
@@ -682,7 +827,7 @@ def main():
                     help="pin the content crop [x y w h] (must match the calibration frame)")
     ap.add_argument("--trace", default=None,
                     help="calibration trace JSON; its pitch outline becomes the ROI")
-    ap.add_argument("--roi-margin-frac", type=float, default=0.20,
+    ap.add_argument("--roi-margin-frac", type=float, default=0.08,
                     help="ground-contact margin as a fraction of bbox height")
     ap.add_argument("--track-activation", type=float, default=TRACK_ACTIVATION,
                     help="ByteTrack activation threshold (0 = track all kept detections)")

@@ -240,6 +240,223 @@ def detect_goal_entries(trail, pose, side, W, H, span=180.0, vspan=180.0, fps=24
     return events
 
 
+def predict_occluded_goal(trail, pose, side, W, H, span=180.0, vspan=180.0, fps=24.0,
+                          fit_window_s=1.0, max_predict_s=3.5, min_pts=5,
+                          min_speed_px_s=15.0, max_speed_px_s=1500.0,
+                          max_fit_resid_px=22.0, width_margin_m=0.30,
+                          max_gap_m=14.0, ground_tol_m=0.30, dt=0.04):
+    """Goal by TRAJECTORY when the ball vanishes into the crowd before the line.
+
+    `trail` must be the CLEAN detected points only (the ball is not sitting on a
+    player), i.e. the segment that ends when the ball becomes occluded in the
+    goal-mouth scrum. A constant-velocity fit in PIXEL space (robust, since far
+    pixels are measured directly) is extrapolated forward; the instant the ball's
+    GROUND x reaches the goal line is the crossing. The ray-plane (y, z) is read
+    AT that instant — the only place that intersection is geometrically valid —
+    so the mouth test is done exactly at the plane.
+
+    Returns 0 or 1 events (same shape as detect_goal_entries, plus method/gap
+    fields). The caller is responsible for the occlusion context and the verified
+    goal box: this function only answers 'if it kept going, would it score?'.
+    """
+    px = goal_line_x(side)
+    good = []
+    for x, y, f, c in sorted(trail, key=lambda z: z[2]):
+        xm, zm = equirect_to_pitch(x, y, pose, W, H, span, vspan)
+        if np.isfinite(xm) and np.isfinite(zm):
+            good.append({"t": f / fps, "x": float(x), "y": float(y), "c": float(c),
+                         "xm": float(np.ravel(xm)[0])})
+    if len(good) < min_pts:
+        return []
+
+    # the last clean sample must still be on the PITCH side of the line, and not
+    # so far away that the extrapolation is pure guesswork.
+    xm_last = good[-1]["xm"]
+    on_pitch_side = xm_last < px if side == "right" else xm_last > px
+    if not on_pitch_side or abs(xm_last - px) > max_gap_m:
+        return []
+
+    t_last = good[-1]["t"]
+    win = [p for p in good if p["t"] >= t_last - fit_window_s]
+    if len(win) < min_pts:
+        win = good[-min_pts:]
+    t = np.array([p["t"] for p in win])
+    X = np.array([p["x"] for p in win])
+    Y = np.array([p["y"] for p in win])
+    tmean, tc = t.mean(), t - t.mean()
+    A = np.vstack([np.ones_like(tc), tc]).T
+    (ax, bx), *_ = np.linalg.lstsq(A, X, rcond=None)
+    (ay, by), *_ = np.linalg.lstsq(A, Y, rcond=None)
+    resid = float(np.sqrt(np.mean((X - (ax + bx * tc)) ** 2 + (Y - (ay + by * tc)) ** 2)))
+    if not np.isfinite(resid) or resid > max_fit_resid_px:
+        return []
+    speed = float(np.hypot(bx, by))                      # pixel/s
+    if not (min_speed_px_s <= speed <= max_speed_px_s):
+        return []
+
+    def at(tt):
+        return ax + bx * (tt - tmean), ay + by * (tt - tmean)
+
+    def ground_x(tt):
+        xx, yy = at(tt)
+        xm, _ = equirect_to_pitch(xx, yy, pose, W, H, span, vspan)
+        return float(np.ravel(xm)[0])
+
+    # sweep forward for the inward crossing of ground-x across the goal line
+    prev_t = prev_d = None
+    cross = None
+    for tt in np.arange(t_last, t_last + max_predict_s + 1e-9, dt):
+        xm = ground_x(tt)
+        if not np.isfinite(xm):
+            prev_t = prev_d = None
+            continue
+        d = xm - px
+        if prev_d is not None and prev_d != 0.0 and prev_d * d < 0:
+            inward = (prev_d < 0 < d) if side == "right" else (prev_d > 0 > d)
+            if inward:
+                fr = -prev_d / (d - prev_d)              # fraction to d==0
+                cross = prev_t + fr * (tt - prev_t)
+                break
+        prev_t, prev_d = tt, d
+    if cross is None:
+        return []
+
+    xx, yy = at(cross)
+    ya, za = ray_plane_point(xx, yy, pose, px, W, H, span, vspan)
+    ya, za = float(np.ravel(ya)[0]), float(np.ravel(za)[0])
+    if not (np.isfinite(za) and abs(za) <= GOAL_HALF_WIDTH - width_margin_m):
+        return []
+    if not (np.isfinite(ya) and -ground_tol_m <= ya <= GOAL_HEIGHT):
+        return []
+    return [{"side": side, "method": "trajectory",
+             "t_start": float(cross), "t_end": float(cross), "n_frames": len(win),
+             "inside_frac": 1.0, "approach_px_s": speed,
+             "max_conf": float(max(p["c"] for p in win)),
+             "mean_y_m": ya, "mean_z_m": za,
+             "ball_eq": (good[-1]["x"], good[-1]["y"]),
+             "predict_gap_s": round(float(cross - t_last), 3),
+             "predict_gap_m": round(float(abs(xm_last - px)), 2),
+             "fit_resid_px": round(resid, 2)}]
+
+
+def predict_occluded_goal_px(trail, mouth_poly, side=None, fps=24.0, fit_window_s=1.0,
+                             max_predict_s=1.6, min_pts=5, min_speed_px_s=40.0,
+                             max_speed_px_s=1500.0, max_fit_resid_px=6.0,
+                             max_accel_px_s2=6000.0, tol_px=14.0, dt=0.02):
+    """Goal by TRAJECTORY in PIXEL space against the goal-mouth polygon.
+
+    Use this at the far goal, where metre-space geometry is ill-conditioned: a
+    grazing fisheye ray makes the ground/plane lateral position swing by metres
+    for a few-pixel shift. The measured pixel path of a clean, fast, coherent
+    ball approach is reliable, so we fit its motion, extrapolate a short horizon,
+    and confirm the moment it reaches the goal-mouth polygon — i.e. the ball
+    arriving at the mouth, after which the crowd occludes it.
+
+    Motion model: constant-velocity by default, upgraded to constant-ACCELERATION
+    (physics) when the trajectory is clearly curved and the acceleration is
+    physically plausible — this carries looping / bouncing / airborne shots that a
+    straight line would miss, while still refusing nonsense accelerations.
+
+    `trail` must be CLEAN high-confidence detections only (not on a player), the
+    approach segment ending when the ball becomes occluded. `mouth_poly` is the
+    projected goal-mouth quad (calibration or paint-anchored). Returns 0/1 events.
+    """
+    P = [{"t": f / fps, "x": float(x), "y": float(y), "c": float(c)}
+         for x, y, f, c in sorted(trail, key=lambda z: z[2])]
+    if len(P) < min_pts:
+        return []
+    t_last = P[-1]["t"]
+    win = [p for p in P if p["t"] >= t_last - fit_window_s]
+    if len(win) < min_pts:
+        win = P[-min_pts:]
+    t = np.array([p["t"] for p in win])
+    X = np.array([p["x"] for p in win])
+    Y = np.array([p["y"] for p in win])
+    tmean = t.mean()
+    tc = t - tmean
+
+    def _fit(vals, deg):
+        M = np.vstack([tc ** k for k in range(deg + 1)]).T
+        coef, *_ = np.linalg.lstsq(M, vals, rcond=None)
+        res = float(np.sqrt(np.mean((vals - M @ coef) ** 2)))
+        return coef, res
+
+    # constant-velocity first; upgrade to constant-ACCELERATION (physics) only for
+    # a real curve with a plausible acceleration (curved / looping / airborne shot).
+    cx, rx = _fit(X, 1)
+    cy, ry = _fit(Y, 1)
+    deg = 1
+    if len(win) >= 7:
+        cx2, rx2 = _fit(X, 2)
+        cy2, ry2 = _fit(Y, 2)
+        accel = float(np.hypot(2 * cx2[2], 2 * cy2[2]))     # px/s^2
+        if accel <= max_accel_px_s2 and np.hypot(rx2, ry2) < 0.95 * np.hypot(rx, ry):
+            cx, cy, rx, ry, deg = cx2, cy2, rx2, ry2, 2
+    resid = float(np.hypot(rx, ry))
+    if not np.isfinite(resid) or resid > max_fit_resid_px:
+        return []
+    speed = float(np.hypot(cx[1], cy[1]))                   # initial pixel/s
+    if not (min_speed_px_s <= speed <= max_speed_px_s):
+        return []
+
+    def at(tt):
+        dtm = tt - tmean
+        return (sum(cx[k] * dtm ** k for k in range(deg + 1)),
+                sum(cy[k] * dtm ** k for k in range(deg + 1)))
+
+    poly = np.asarray(mouth_poly, np.float32)
+    for tt in np.arange(t_last + dt, t_last + max_predict_s + 1e-9, dt):
+        xx, yy = at(tt)
+        sd = cv2.pointPolygonTest(poly, (float(xx), float(yy)), True)
+        if sd >= -tol_px:                 # inside, or within the calibration tolerance
+            bx_l, by_l = at(t_last)
+            return [{"side": side, "method": "trajectory_px", "motion_deg": deg,
+                     "t_start": float(tt), "t_end": float(tt), "n_frames": len(win),
+                     "inside_frac": 1.0, "approach_px_s": speed,
+                     "max_conf": float(max(p["c"] for p in win)),
+                     "mean_y_m": None, "mean_z_m": None,
+                     "ball_eq": (float(bx_l), float(by_l)),
+                     "predict_gap_s": round(float(tt - t_last), 3),
+                     "fit_resid_px": round(resid, 2),
+                     "mouth_signed_px": round(float(sd), 1),
+                     "entry_px": (float(xx), float(yy))}]
+    return []
+
+
+def fast_approach_segment(pts, fps=24.0, vmin_px_s=80.0, min_run=4,
+                          max_gap_s=0.5, max_speed_px_s=1500.0):
+    """Trailing FAST, coherent run of clean detections toward the goal mouth.
+
+    `pts`: clean high-confidence detections only, as (t, x, y, conf). The ball's
+    approach is fast; once it reaches the crowd the trail collapses to slow drift
+    near the box (still confidently detected, so confidence alone won't stop it).
+    So an approach is the run of consecutive-frame steps >= `vmin_px_s`; we take
+    the LAST such run of at least `min_run` steps. Its end is the occlusion onset
+    — feed it to predict_occluded_goal_px to test the mouth entry. Returns the
+    segment as a list of (t, x, y, conf), or None.
+    """
+    P = sorted([(float(t), float(x), float(y), float(c)) for (t, x, y, c) in pts],
+               key=lambda z: z[0])
+    if len(P) < min_run + 1:
+        return None
+    runs, cur = [], []
+    for i in range(len(P) - 1):
+        dt = P[i + 1][0] - P[i][0]
+        dpx = float(np.hypot(P[i + 1][1] - P[i][1], P[i + 1][2] - P[i][2]))
+        s = dpx / dt if dt > 1e-3 else 0.0
+        if dt <= max_gap_s and vmin_px_s <= s <= max_speed_px_s:
+            cur.append(i)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    for r in reversed(runs):
+        if len(r) >= min_run:
+            return [P[i] for i in range(r[0], r[-1] + 2)]
+    return None
+
+
 def _event(run):
     ys = np.array([r[2] for r in run]); zs = np.array([r[3] for r in run])
     cf = np.array([r[4] for r in run])

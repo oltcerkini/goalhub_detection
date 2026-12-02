@@ -3,7 +3,8 @@ import numpy as np
 
 from calib.goal_detect import (GOAL_HEIGHT, PITCH_LEN, _trail_from_3d, detect_goals,
                                detect_goals_px, detect_goal_entries, synthetic_test,
-                               goal_line_x, pitch3d_to_equirect)
+                               goal_line_x, pitch3d_to_equirect, predict_occluded_goal,
+                               predict_occluded_goal_px, fast_approach_segment)
 
 W, H = 3401, 1586
 POSE = {"P": np.array([26.0, 9.5, -58.0]),
@@ -101,6 +102,99 @@ def test_entry_rule_false_positives():
     print("  entry-rule false positives: PASS (wide/keeper/far=0, enter-exit=1)")
 
 
+def test_trajectory_occluded_goal():
+    """Ball vanishes into the crowd before the line: predict the crossing."""
+    xg = goal_line_x(SIDE)
+    n = 60
+    roll = np.stack([np.linspace(xg - 12, xg + 3, n), np.zeros(n), np.zeros(n)], 1)
+    wide = np.stack([np.linspace(xg - 12, xg + 3, n), np.zeros(n), np.full(n, 5.0)], 1)
+    over = np.stack([np.linspace(xg - 12, xg + 3, n), np.full(n, 3.5), np.zeros(n)], 1)
+    away = np.stack([np.linspace(xg + 3, xg - 12, n), np.zeros(n), np.zeros(n)], 1)
+    keeper = np.stack([np.full(n, xg - 0.5), np.full(n, 1.0), np.full(n, 0.5)], 1)
+
+    def run(pts, frac=0.66):
+        tr = _trail_from_3d(pts, POSE, W, H, 180.0, np.arange(len(pts)), noise=0.3,
+                            vspan=180.0)
+        cut = max(1, int(len(tr) * frac))
+        return predict_occluded_goal(tr[:cut], POSE, SIDE, W, H, 180.0, 180.0, fps=FPS)
+
+    ev = run(roll)
+    assert len(ev) == 1, f"occluded roll-in expected 1 trajectory goal, got {len(ev)}"
+    assert abs(ev[0]["mean_z_m"]) < 1.0, ev[0]
+    assert 1.7 <= ev[0]["t_start"] <= 2.2, ev[0]
+    assert len(run(wide)) == 0, "wide occluded shot must not be a goal"
+    assert len(run(over)) == 0, "over-bar occluded shot must not be a goal"
+    assert len(run(away)) == 0, "ball moving away must not be a goal"
+    assert len(run(keeper)) == 0, "static keeper must not be a goal"
+    print("  trajectory occluded goal: PASS (roll-in=1; wide/over/away/keeper=0)")
+
+
+def test_trajectory_px_mouth_entry():
+    """Ball pixels head into the goal-mouth quad, vanishing just before it."""
+    mouth = np.array([[100, 100], [200, 100], [200, 160], [100, 160]], float)
+    n = 26
+    fr = np.arange(n)
+    into = [(x, 130.0) for x in np.linspace(40, 200, n)]          # aimed at mouth centre
+    past = [(x, 320.0) for x in np.linspace(40, 200, n)]          # aimed well below it
+    still = [(60.0, 130.0) for _ in range(n)]                     # static
+
+    def trail(xs_ys, cut_x=92.0, conf=0.85):
+        out = []
+        for i, (x, y) in enumerate(xs_ys):
+            if x < cut_x or (i == 0 and xs_ys is still):
+                out.append((x, y, int(fr[i]), conf))
+        return out
+
+    ev = predict_occluded_goal_px(trail(into), mouth, side="left", fps=FPS)
+    assert len(ev) == 1, f"mouth entry expected 1 trajectory goal, got {len(ev)}"
+    assert ev[0]["mouth_signed_px"] >= -14.0, ev[0]
+    assert len(predict_occluded_goal_px(trail(past), mouth, side="left", fps=FPS)) == 0, \
+        "path passing below the mouth must not be a goal"
+    assert len(predict_occluded_goal_px(trail(still), mouth, side="left", fps=FPS)) == 0, \
+        "static ball must not be a goal"
+    print("  trajectory px mouth-entry: PASS (into=1; below/static=0)")
+
+
+def test_fast_approach_segment():
+    """Return the trailing fast run, cutting the slow occlusion-tail that follows."""
+    # fast approach frames 0..11, then slow drift frames 12..17
+    pts = []
+    for i in range(12):
+        pts.append((i / FPS, 40 + 8 * i, 130.0, 0.9))      # ~192 px/s fast
+    for i in range(12, 18):
+        pts.append((i / FPS, 136 + 1 * (i - 12), 130.0, 0.8))  # slow drift
+    seg = fast_approach_segment(pts, fps=FPS)
+    assert seg is not None, "expected a fast approach segment"
+    assert seg[-1][0] < 12 / FPS + 1e-6, f"tail not cut: end={seg[-1][0]:.3f}"
+    assert len(seg) >= 5, seg
+    # all-static input: no fast run
+    still = [(i / FPS, 60.0, 130.0, 0.9) for i in range(20)]
+    assert fast_approach_segment(still, fps=FPS) is None, "static must yield no segment"
+    print("  fast approach segment: PASS (fast run kept, slow tail cut, static=none)")
+
+
+def test_physics_curved_shot():
+    """A curved (accelerating) shot into the mouth needs the physics model."""
+    mouth = np.array([[100, 100], [200, 100], [200, 160], [100, 160]], float)
+
+    def make(x0, v0, a, y0, vy0, ay, n):
+        tr = []
+        for i in range(n):
+            tt = i / FPS
+            tr.append((x0 + v0 * tt + 0.5 * a * tt * tt,
+                       y0 + vy0 * tt + 0.5 * ay * tt * tt, i, 0.9))
+        return tr
+
+    into = make(0.0, 150.0, 600.0, 130.0, 0.0, 0.0, 8)    # accelerating into mouth
+    away = make(0.0, 150.0, 300.0, 130.0, 300.0, 0.0, 8)  # curves down, away
+    ev = predict_occluded_goal_px(into, mouth, side="left", fps=FPS)
+    assert len(ev) == 1, f"curved into-mouth expected 1 event, got {len(ev)}"
+    assert ev[0]["motion_deg"] == 2, f"expected physics deg2, got {ev[0]['motion_deg']}"
+    assert len(predict_occluded_goal_px(away, mouth, side="left", fps=FPS)) == 0, \
+        "curved-away shot must not be a goal"
+    print("  physics curved shot: PASS (into=1 deg2; away=0)")
+
+
 if __name__ == "__main__":
     print("goal detect tests:")
     r = synthetic_test(verbose=False)
@@ -110,4 +204,8 @@ if __name__ == "__main__":
     test_vspan_threading()
     test_entry_rule_one_event_and_rejects_static()
     test_entry_rule_false_positives()
+    test_trajectory_occluded_goal()
+    test_trajectory_px_mouth_entry()
+    test_fast_approach_segment()
+    test_physics_curved_shot()
     print("ALL PASS")

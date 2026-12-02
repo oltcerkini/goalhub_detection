@@ -85,7 +85,7 @@ class BallLockOn:
 
     def __init__(self, model, W, H, pitch_poly=None, win=300, up=3.0, imgsz=1024,
                  track_gate=110.0, vel_alpha=0.6, max_missed=36,
-                 scan_conf=0.12, track_conf=0.08, candidate_filter=None):
+                 scan_conf=0.12, track_conf=0.22, candidate_filter=None):
         self.model = model
         self.W, self.H = int(W), int(H)
         self.poly = np.asarray(pitch_poly, np.int32) if pitch_poly is not None else None
@@ -138,7 +138,7 @@ class BallLockOn:
         return [z for z in c if np.hypot(z["x"] - pred[0], z["y"] - pred[1]) <= self.track_gate]
 
     # ---- acquisition ----------------------------------------------------- #
-    def _chains(self, scans, times, gate=160.0, min_len=3):
+    def _chains(self, scans, times, gate=160.0, min_len=4):
         """Greedy velocity-predicted chains over the scans (all start points)."""
         out = []
         for k0 in range(len(scans)):
