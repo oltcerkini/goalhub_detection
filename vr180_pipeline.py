@@ -74,7 +74,10 @@ TRACK_MIN_HITS = 1
 MIN_BOX_H = 8.0
 BOX_ASPECT = (0.6, 8.0)      # height / width allowed for a standing player
 BALL_MODEL = "ball_detector_yolo26m.engine"
-PLAYER_MODEL = "yolo26l.pt"
+PLAYER_MODEL = ("yolo26l_vr180.pt"
+                if Path(__file__).with_name("yolo26l_vr180.pt").exists()
+                else "yolo26l.pt")
+PLAYER_CONF = 0.25 if PLAYER_MODEL == "yolo26l_vr180.pt" else 0.10
 
 
 def _plausible_player_box(b):
@@ -264,7 +267,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         step=1, ball=True, roi=True, region=None, render=None, follow=None, trace=None,
         roi_margin_frac=0.08, track_activation=TRACK_ACTIVATION,
         track_min_hits=TRACK_MIN_HITS, vspan=None, enhance=ENHANCE, verbose=True,
-        goals=False, ball_zoom=True, ball_blob=False, overlay_calibration=None):
+        goals=False, ball_zoom=True, ball_blob=False, overlay_calibration=None,
+        player_weights=None, player_conf=None):
     # region: pin the content crop [x,y,w,h]. The auto-detector can drift a few px
     # between frames; when the calibration trace was drawn on one frame, every
     # frame must be cropped identically or the pose is applied to a shifted space.
@@ -312,7 +316,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     else:
         vspan = None                 # resolved from the first frame's content aspect
         vspan_source = "auto"
-    player_model = __import__("ultralytics").YOLO(PLAYER_MODEL)
+    player_weights = player_weights or PLAYER_MODEL
+    player_conf = PLAYER_CONF if player_conf is None else float(player_conf)
+    player_model = __import__("ultralytics").YOLO(player_weights)
     ball_model = __import__("ultralytics").YOLO(BALL_MODEL) if ball else None
     ball_tracker = (BallTrailTracker(gate_px=100.0, min_hits=3, max_missed=10)
                     if ball_model is not None else None)
@@ -498,7 +504,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         # players: tile -> detect -> merge (equirect px)
         dets = []
         for img, yaw, pitch, f, tid in tile_equirect(proc, grid, span, vspan=vspan):
-            r = player_model.predict(img, imgsz=1280, conf=PLAYER_CONF, verbose=False)[0]
+            r = player_model.predict(img, imgsz=1280, conf=player_conf, verbose=False)[0]
             if r.boxes is None or not len(r.boxes):
                 continue
             for c, s, b in zip(r.boxes.cls.cpu().numpy().astype(int),
@@ -671,7 +677,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     cv2.polylines(vis, [_pl], False, (0, 165, 255), 2, cv2.LINE_AA)
             if team_clf is not None:
                 for p in tracks:
-                    team_clf.sample(vis, p["id"], p["bbox"], fidx)
+                    # sample the CLEAN content frame — `vis` already has the pitch
+                    # overlay lines drawn, which can cross a torso and bias the kit
+                    team_clf.sample(proc, p["id"], p["bbox"], fidx)
                 if (team_clf.n_sampled_frames >= 40
                         and len(team_clf.sampled_track_ids) >= 8
                         and fidx - last_cluster_fidx >= 96):
@@ -912,6 +920,10 @@ def main():
                          "overlay (e.g. the paint-refit); detection/metrics keep "
                          "--calibration. If <cal>_refit.json exists next to the "
                          "calibration it is used automatically.")
+    ap.add_argument("--player-model", default=None,
+                    help="player detector weights (default: PLAYER_MODEL)")
+    ap.add_argument("--player-conf", type=float, default=None,
+                    help="player detection confidence on tiles (default: PLAYER_CONF)")
     a = ap.parse_args()
     res = run(a.video, a.calibration, a.span, start_s=a.start, max_frames=a.frames,
               step=a.step, ball=not a.no_ball, region=a.region, render=a.render,
@@ -920,7 +932,8 @@ def main():
               track_activation=a.track_activation, track_min_hits=a.track_min_hits,
               vspan=a.vspan, enhance=a.enhance, goals=a.goals,
               ball_zoom=not a.no_ball_zoom, ball_blob=a.ball_blob,
-              overlay_calibration=a.overlay_calibration)
+              overlay_calibration=a.overlay_calibration,
+              player_weights=a.player_model, player_conf=a.player_conf)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(res, indent=1))
     print(f"wrote {a.out}")

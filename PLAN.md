@@ -25,6 +25,19 @@ the **calibration decouple** (overlay drawn from the refit, detection keeps orig
 SoccerNet both *hurt* fisheye (Route A fine-tune measured negative) → kept the original
 detector; Route B stays a contingency.
 
+**12-14 later — player detector FINE-TUNED (measured win, wired as default):** built a
+VR180 tile-domain dataset by teacher distillation (6,011 train / 1,047 val tiles from the
+equirect clips + the 5 dual-fisheye clips via the new `dual_fisheye.py` perspective-tile
+renderer; teacher = yolo26l@1920, student trained at 1280). **Round 2 `yolo26l_vr180.pt`**
+beats baseline on the same held-out tiles @1280: recall 0.661→**0.790**, F1 0.768→**0.802**,
+small/far players recall 0.32→**0.63** (conf 0.25). Real pipeline A/B: 24.1→26.0 players/frame,
+goal detection unchanged (left goal t=1284.35s occluded-at-mouth). Wired: `PLAYER_MODEL`
+prefers `yolo26l_vr180.pt` when present (else baseline), `PLAYER_CONF=0.25` for it; overrides
+`--player-model/--player-conf`. **Ball fine-tune = negative** (50 VR180 auto-labels → model
+collapsed 0/12 & 0/9; baseline kept; auto-label lock-on latches onto static sideline objects
+without a pitch ROI). Team fixes: sample jersey colour from clean frame (not the overlaid
+`vis`), drop 1-sample tracks from clustering.
+
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
 is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while

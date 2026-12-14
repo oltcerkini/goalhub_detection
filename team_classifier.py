@@ -82,6 +82,11 @@ class TeamClassifier:
         if len(tids) < 2:
             print(f"  TeamClassifier: not enough tracks ({len(tids)} < 2)")
             return
+        # drop tracks seen in only one sampled frame — a single noisy sample
+        # shouldn't get a hard team label / skew the KMeans centres
+        multi = [t for t in tids if len(track_frames[t]) >= 2]
+        if len(multi) >= 2:
+            tids = multi
         feats = {tid: np.median(np.array(track_frames[tid], float), axis=0) for tid in tids}
         data = np.array([feats[t] for t in tids], float)        # BGR
         km = KMeans(n_clusters=2, random_state=0, n_init=5).fit(data)
