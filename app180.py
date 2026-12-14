@@ -218,6 +218,22 @@ async def process(data: dict):
                 tasks[task_id]["status"] = "error"
                 tasks[task_id]["error"] = (r.stderr or "pipeline failed")[-2000:]
             else:
+                # Step 5 analytics: pitch heatmap + summary (best-effort; a
+                # failure here must not fail the detection run).
+                try:
+                    stats_out = OUTPUT_DIR / f"{video_id}_stats"
+                    scmd = [sys.executable, str(BASE_DIR / "stats180.py"),
+                            "--track", str(out_path), "--cal", str(cal_path),
+                            "--video", str(video_path), "--out", str(stats_out)]
+                    rs = subprocess.run(scmd, capture_output=True, text=True,
+                                        timeout=1800)
+                    if rs.returncode == 0:
+                        tasks[task_id]["heatmap_path"] = str(stats_out) + "_heatmap.jpg"
+                        tasks[task_id]["stats_path"] = str(stats_out) + "_summary.json"
+                    else:
+                        tasks[task_id]["stats_error"] = (rs.stderr or "")[-500:]
+                except Exception as e:                # noqa: BLE001
+                    tasks[task_id]["stats_error"] = str(e)
                 tasks[task_id]["status"] = "completed"
         except Exception as e:                       # noqa: BLE001
             tasks[task_id]["status"] = "error"
@@ -266,7 +282,28 @@ async def results(task_id: str):
     p = Path(t["results_path"])
     if not p.exists():
         raise HTTPException(404, "no results yet")
-    return json.loads(p.read_text())
+    data = json.loads(p.read_text())
+    hp = t.get("heatmap_path")
+    if hp and Path(hp).exists():
+        data["heatmap_url"] = f"/api/heatmap/{task_id}"
+    sp = t.get("stats_path")
+    if sp and Path(sp).exists():
+        try:
+            data["stats"] = json.loads(Path(sp).read_text())
+        except Exception:
+            pass
+    return data
+
+
+@app.get("/api/heatmap/{task_id}")
+async def heatmap(task_id: str):
+    t = tasks.get(task_id)
+    if not t:
+        raise HTTPException(404, "unknown task")
+    p = Path(t.get("heatmap_path") or "")
+    if not p.exists():
+        raise HTTPException(404, "no heatmap yet")
+    return FileResponse(str(p), media_type="image/jpeg")
 
 
 if __name__ == "__main__":

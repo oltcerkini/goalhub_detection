@@ -39,6 +39,8 @@ from player_tracker import PlayerTracker                    # noqa: E402
 from ball_trail import BallTrailTracker                     # noqa: E402
 from ball_lockon import (BallLockOn, pitch_polygon as calib_pitch_polygon,  # noqa: E402
                          pitch_roi_filter)
+from ball_zoom import (guided_zoom_candidates, motion_blob_near_prediction,  # noqa: E402
+                       merge_candidates)
 from goal_detect import (detect_goal_entries, goal_mouth_polygon,      # noqa: E402
                          predict_occluded_goal_px, fast_approach_segment,
                          pitch3d_to_equirect)
@@ -57,6 +59,13 @@ TRACK_VERSION = 1
 BALL_CAND_CONF = 0.03
 PLAYER_CONF = 0.10
 DISPLAY_BALL_CONF = 0.30     # only show a "ball" marker above this local conf
+# Guided local re-detection (open play): while a track is live, re-find the ball
+# in a zoomed crop / motion blob around its predicted position instead of only
+# trusting the full-frame pass. Ported from the flat detector's predictive-zoom.
+BALL_ZOOM_WIN = 180
+BALL_ZOOM_UP = 3.0
+BALL_ZOOM_CONF = 0.10        # tuned: 0.03 let a clutter frame through >40px off
+BALL_ZOOM_GATE = 60          # = tracker match gate (<= gate_px=100)
 # ByteTrack's default activation (0.25) drops far players that the tiled
 # detector finds at 0.10-0.25. Activating at 0 -> det_thresh 0.10, so every
 # kept detection can start a track; the hit filter below removes one-frame noise.
@@ -255,11 +264,20 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         step=1, ball=True, roi=True, region=None, render=None, follow=None, trace=None,
         roi_margin_frac=0.08, track_activation=TRACK_ACTIVATION,
         track_min_hits=TRACK_MIN_HITS, vspan=None, enhance=ENHANCE, verbose=True,
-        goals=False):
+        goals=False, ball_zoom=True, ball_blob=False, overlay_calibration=None):
     # region: pin the content crop [x,y,w,h]. The auto-detector can drift a few px
     # between frames; when the calibration trace was drawn on one frame, every
     # frame must be cropped identically or the pose is applied to a shifted space.
     cal = load_calibration(calibration)
+    # Optional paint-refit calibration used ONLY for the drawn pitch overlay, so
+    # the overlay can sit on the paint while detection/metrics keep `cal`.
+    ov_cal = None
+    if overlay_calibration:
+        ov_cal = load_calibration(overlay_calibration)
+    elif calibration:
+        _refit = Path(calibration).with_name(Path(calibration).stem + "_refit.json")
+        if _refit.exists():
+            ov_cal = load_calibration(str(_refit))
     if trace is None and calibration:
         # app180 saves <video_id>_trace.json next to <video_id>.json
         cand = Path(calibration).with_name(Path(calibration).stem + "_trace.json")
@@ -310,6 +328,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
 
     grid = None
     frames, ball_trail = [], []
+    prev_ball_xy = None        # last emitted ball pos (content px) — guided re-detection
+    prev_ball_fidx = -(10 ** 9)
+    prev_gray = None           # previous content gray (motion-blob fallback)
     # goal detection (optional; needs a valid calibration with traced goal frames)
     lock = None
     lock_trail = []            # [t, x, y, conf] content-pixel detections
@@ -345,32 +366,6 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         _pd = cal.get("pitch") or {}
         pitch_half = (float(_pd.get("length", 105.0)) / 2.0,
                       float(_pd.get("width", 68.0)) / 2.0)
-        if (cal.get("quality", {}) or {}).get("valid", False):
-            try:
-                _pose = {"P": np.array(cal["camera_pose"]["position_m"], float),
-                         "rvec": np.array(cal["camera_pose"]["rotation_vector"], float)}
-                _L2, _W2 = pitch_half
-                _t = np.linspace(0, 1, 24)
-                _th = np.linspace(0, 2 * np.pi, 64)
-
-                def _seg(x0, z0, x1, z1):
-                    return np.stack([x0 + (x1 - x0) * _t, np.zeros(24),
-                                     z0 + (z1 - z0) * _t], 1)
-                _lines = [_seg(-_L2, -_W2, _L2, -_W2), _seg(_L2, -_W2, _L2, _W2),
-                          _seg(_L2, _W2, -_L2, _W2), _seg(-_L2, _W2, -_L2, -_W2),
-                          _seg(-_L2, 0, _L2, 0),
-                          np.stack([9.15 * np.cos(_th), np.zeros(64),
-                                    9.15 * np.sin(_th)], 1)]
-                pitch_overlay = []
-                for _ln in _lines:
-                    _xs, _ys = pitch3d_to_equirect(_ln, _pose, W, H, span, vspan)
-                    _xs, _ys = np.ravel(_xs), np.ravel(_ys)
-                    _ok = np.isfinite(_xs) & np.isfinite(_ys)
-                    if int(_ok.sum()) >= 2:
-                        pitch_overlay.append(
-                            np.stack([_xs[_ok], _ys[_ok]], 1).astype(np.int32))
-            except Exception:
-                pitch_overlay = None
     t0 = time.time()
     n = 0
     while True:
@@ -388,6 +383,42 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 vspan = _auto_vspan(W, H)
             grid = build_grid(span, fov, vspan)
             metric = make_metric(cal, W, H)
+            # Pitch-line overlay for the render (drawn at W,H, so it must be built
+            # here, after W,H are known). Prefers a separate paint-refit overlay
+            # calibration so the drawn pitch sits on the paint; detection/metrics
+            # still use `cal`.
+            _ovc = ov_cal
+            if _ovc and (_ovc.get("quality", {}) or {}).get("valid", False):
+                try:
+                    _op = _ovc.get("pitch") or {}
+                    _po = {"P": np.array(_ovc["camera_pose"]["position_m"], float),
+                           "rvec": np.array(_ovc["camera_pose"]["rotation_vector"],
+                                            float)}
+                    _osp = float(_ovc.get("span_deg", span))
+                    _ovs = float(_ovc.get("vspan_deg", vspan))
+                    _L2 = float(_op.get("length", 105.0)) / 2.0
+                    _W2 = float(_op.get("width", 68.0)) / 2.0
+                    _t = np.linspace(0, 1, 24)
+                    _th = np.linspace(0, 2 * np.pi, 64)
+
+                    def _seg(x0, z0, x1, z1):
+                        return np.stack([x0 + (x1 - x0) * _t, np.zeros(24),
+                                         z0 + (z1 - z0) * _t], 1)
+                    _lines = [_seg(-_L2, -_W2, _L2, -_W2), _seg(_L2, -_W2, _L2, _W2),
+                              _seg(_L2, _W2, -_L2, _W2), _seg(-_L2, _W2, -_L2, -_W2),
+                              _seg(-_L2, 0, _L2, 0),
+                              np.stack([9.15 * np.cos(_th), np.zeros(64),
+                                        9.15 * np.sin(_th)], 1)]
+                    pitch_overlay = []
+                    for _ln in _lines:
+                        _xs, _ys = pitch3d_to_equirect(_ln, _po, W, H, _osp, _ovs)
+                        _xs, _ys = np.ravel(_xs), np.ravel(_ys)
+                        _ok = np.isfinite(_xs) & np.isfinite(_ys)
+                        if int(_ok.sum()) >= 2:
+                            pitch_overlay.append(
+                                np.stack([_xs[_ok], _ys[_ok]], 1).astype(np.int32))
+                except Exception:
+                    pitch_overlay = None
             if (goals and cal_valid and ball_model is not None
                     and int(cal.get("version", 1)) >= 2):
                 try:
@@ -584,9 +615,32 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                             continue
                     cands.append({"x": cx, "y": cy, "w": w, "h": h,
                                   "conf": float(s)})
+            # Guided local re-detection while a track is live: if the full-frame
+            # pass didn't find the ball near its predicted position, zoom into that
+            # spot (and optionally search a motion blob) so a small ball isn't lost.
+            if (ball_zoom and prev_ball_xy is not None
+                    and 0 <= fidx - prev_ball_fidx <= 3
+                    and proc.shape[:2] == (H, W)):
+                px, py = prev_ball_xy
+                if not any(np.hypot(c["x"] - px, c["y"] - py) <= BALL_ZOOM_GATE
+                           for c in cands):
+                    extra = guided_zoom_candidates(
+                        ball_model, proc, px, py, win=BALL_ZOOM_WIN,
+                        up=BALL_ZOOM_UP, conf=BALL_ZOOM_CONF,
+                        gate=BALL_ZOOM_GATE)
+                    if ball_blob:
+                        blob = motion_blob_near_prediction(
+                            prev_gray, cv2.cvtColor(proc, cv2.COLOR_BGR2GRAY),
+                            proc, px, py)
+                        if blob is not None:
+                            extra.append(blob)
+                    if extra:
+                        cands = merge_candidates(cands + extra, radius=14.0)
             best = ball_tracker.update(fidx, cands)
             if best is not None:
                 bx, by = float(best["x"]), float(best["y"])
+                prev_ball_xy = (bx, by)
+                prev_ball_fidx = fidx
                 rec = {"eq": [round(bx, 1), round(by, 1)],
                        "conf": round(float(best["conf"]), 3),
                        "id": int(best["id"])}
@@ -599,6 +653,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 ball_rec = rec
                 ball_trail.append([fidx, round(bx, 1), round(by, 1),
                                    round(float(best["conf"]), 3)])
+            if ball_blob:
+                prev_gray = cv2.cvtColor(proc, cv2.COLOR_BGR2GRAY)
 
         frames.append({"frame": fidx, "t": round(fidx / fps, 2),
                        "players": tracks, "ball": ball_rec})
@@ -845,13 +901,26 @@ def main():
     ap.add_argument("--goals", action="store_true",
                     help="run goal-ball lock-on and emit goal_events (needs a valid "
                          "calibration whose trace includes the goal frames)")
+    ap.add_argument("--no-ball-zoom", action="store_true",
+                    help="disable guided zoomed re-detection around the predicted "
+                         "ball (on by default)")
+    ap.add_argument("--ball-blob", action="store_true",
+                    help="also search a motion blob near the prediction "
+                         "(experimental; hurt accuracy on the eval clip)")
+    ap.add_argument("--overlay-calibration", default=None,
+                    help="separate calibration used ONLY to draw the pitch-line "
+                         "overlay (e.g. the paint-refit); detection/metrics keep "
+                         "--calibration. If <cal>_refit.json exists next to the "
+                         "calibration it is used automatically.")
     a = ap.parse_args()
     res = run(a.video, a.calibration, a.span, start_s=a.start, max_frames=a.frames,
               step=a.step, ball=not a.no_ball, region=a.region, render=a.render,
               follow=a.render_follow,
               trace=a.trace, roi_margin_frac=a.roi_margin_frac,
               track_activation=a.track_activation, track_min_hits=a.track_min_hits,
-              vspan=a.vspan, enhance=a.enhance, goals=a.goals)
+              vspan=a.vspan, enhance=a.enhance, goals=a.goals,
+              ball_zoom=not a.no_ball_zoom, ball_blob=a.ball_blob,
+              overlay_calibration=a.overlay_calibration)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(res, indent=1))
     print(f"wrote {a.out}")

@@ -17,22 +17,18 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 
 ## Current step
 
-**RESUME HERE (say "continue"):** updated **2026-12-02**. Since 12-01 the ball, goal,
-teams and off-pitch work all landed (details below): **ball tracked + goal confirmed by
-trajectory (with a physics motion model)**; **teams draw red/blue correctly** (a white-kit
-bug was fixed); **off-pitch bystanders are filtered**. Fine-tuning on your labels +
-SoccerNet both *hurt* fisheye, so we **kept the original detector**; **Route B** stays a
-contingency.**
+**RESUME HERE (say "continue"):** updated **2026-12-14**. Ball + goal + teams + off-pitch
+all working (details below). **12-14:** ported the drone-era guided-zoom ball re-detection
+(open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
+the **calibration decouple** (overlay drawn from the refit, detection keeps original).
+**Heatmap + summary are now wired into the VR180 app** (Step 5). Fine-tuning on labels +
+SoccerNet both *hurt* fisheye (Route A fine-tune measured negative) → kept the original
+detector; Route B stays a contingency.
 
-**ONE OPEN DECISION — calibration.** The on-render pitch overlay showed the original
-calibration projects slightly **off the painted lines**. An interior-point refit makes
-the drawn pitch sit **on the paint** (verified), **but swapping that calibration in broke
-goal detection (0 goals)** because the goal/position geometry is tuned on the original
-calibration. I **reverted** to the original (goal works again). Your call:
-1. **Keep original** (goal works; overlay looks slightly off) — safest.
-2. **Decouple** — draw the pitch overlay with the refit, keep the original for
-   detection/positions *(recommended: cosmetic win, nothing working breaks)*.
-3. Full calibration overhaul + re-tune goal gates on it (big, risky).
+**✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
+overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
+is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while
+detection keeps the original — verified center spot ~5 px from the clicked point, goal works.
 
 Steps 1–3 ✅ done; Step 4 (ball/goal) ✅ working; Step 5 heatmap ✅ solid.
 
@@ -144,7 +140,7 @@ pitch on your frame — if they sit on the painted lines, it's good. No action f
 | 2 | **Run the pipeline on all your clips** (night, stereo, portrait, wide) and fix the cheap failures | me | ✅ **Done** |
 | 3 | **Make calibration easier + more accurate** | me + your camera specs | ✅ **Done** — your specs are optional now; the spans are solved from the pitch |
 | 4 | **Ball near goals / goal detection** — must work from the normal match camera (not behind-goal) | me | **Box on goal ✅, honest marker ✅, trajectory goal ✅ (measured)** — a clean ball approach into the mouth confirms the goal in pixel space (real goal found at t≈1284.3 s on the saved run; the 1287.6 s player "crossing" rejected). Next: Route A (targeted label pass) + Route D (SoccerNet-Tracking) to harden the far-ball detector |
-| 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | **Started** — pitch heatmap works (`stats180.py`); fixed a player duplicate-ID bug + re-enabled appearance Re-ID (dup ids **132→0**, fewer fragments). Far-field fragmentation/jitter still limits per-player distance & team/possession. Next: tiny-far-player Re-ID + wire heatmap into app |
+| 5 | **Events & analytics** (possession, shots, goals, heatmaps) from metre positions | me | **Started** — pitch heatmap works (`stats180.py`); fixed a player duplicate-ID bug + re-enabled appearance Re-ID (dup ids **132→0**, fewer fragments). Far-field fragmentation/jitter still limits per-player distance & team/possession. **12-14: heatmap + summary wired into the VR180 app** (auto-generated after each run, shown in results). Next: tiny-far-player Re-ID |
 
 ## The few things I actually need from you (only when listed)
 

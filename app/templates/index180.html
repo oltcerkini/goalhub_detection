@@ -169,6 +169,10 @@ async function showResults(id){
     `<video src="/api/follow/${id}" controls loop muted playsinline
        style="width:100%;max-width:1200px;border-radius:8px;border:1px solid var(--line);margin-top:12px;background:#000"></video>`+
     `<div class="mut" style="margin-top:6px">virtual follow-camera — perspective view that pans to the action</div>`+
+    (res.heatmap_url ? `<img src="${res.heatmap_url}" style="width:100%;max-width:1200px;border-radius:8px;border:1px solid var(--line);margin-top:12px"/>`+
+      `<div class="mut" style="margin-top:6px">pitch heatmap — player ground positions in metres`+
+      (res.stats&&res.stats.team_split?` · team split: ${res.stats.team_split}`:'')+
+      (res.stats&&res.stats.distance_total_m!=null?` · ${res.stats.distance_total_m} m covered`:'')+`</div>` : '')+
     `<table><tr><th>#</th><th>time</th><th>players</th><th>first player pitch (m)</th></tr>${rows}</table>`+
     (fr.length>60?`<div class="mut" style="margin-top:6px">showing first 60 of ${fr.length}</div>`:'');
   $('runBtn').disabled=false;

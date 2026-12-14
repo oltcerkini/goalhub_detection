@@ -79,6 +79,81 @@ def merge_candidates(cands, radius=14.0):
     return kept
 
 
+def guided_zoom_candidates(model, frame, cx, cy, win=180, up=3.0, conf=None,
+                           imgsz=1024, gate=None):
+    """Ball candidates from ONE upscaled window centred on a predicted position.
+
+    Ports the flat detector's 'predictive zoom crop': a ~6 px far ball becomes
+    ~18 px in a 3x patch, which the model can see. `frame` and the result are in
+    CONTENT pixels (caller passes the content/enhanced frame — no raw offset).
+    With `gate`, drop hits far from (cx,cy) — the window is wider than the
+    tracker's match gate, and a zoom model fires on clutter at its edges.
+    """
+    H, W = frame.shape[:2]
+    if conf is None:
+        conf = ZOOM_CONF
+    wins = windows_around([(cx, cy)], W, H, win=win)
+    cands = merge_candidates(detect_patches(model, frame, wins, up=up, conf=conf,
+                                            imgsz=imgsz))
+    if gate is not None:
+        cands = [c for c in cands if np.hypot(c["x"] - cx, c["y"] - cy) <= gate]
+    return cands
+
+
+def motion_blob_near_prediction(prev_gray, gray, color, cx, cy, win=60, thr=10):
+    """White moving-blob near a predicted position (content px).
+
+    Port of BallDetector._detect_near_prediction: absdiff against the previous
+    gray frame, keep the white portion, pick the most circular blob weighted by
+    proximity to the prediction. Returns {"x","y","w","h","conf"} or None.
+    Only meant to SUSTAIN a live track — it cannot restart one on its own.
+    """
+    h, w = gray.shape[:2]
+    x_min = max(0, int(cx) - win)
+    x_max = min(w, int(cx) + win)
+    y_min = max(0, int(cy) - win)
+    y_max = min(h, int(cy) + win)
+    if x_max - x_min < 10 or y_max - y_min < 10:
+        return None
+
+    g = gray[y_min:y_max, x_min:x_max]
+    motion = None
+    if prev_gray is not None and prev_gray.shape[:2] == gray.shape[:2]:
+        pg = prev_gray[y_min:y_max, x_min:x_max]
+        if pg.shape == g.shape:
+            diff = cv2.absdiff(g, pg)
+            _, motion = cv2.threshold(diff, thr, 255, cv2.THRESH_BINARY)
+            motion = cv2.dilate(motion, np.ones((3, 3), np.uint8), iterations=1)
+
+    _, white = cv2.threshold(g, 150, 255, cv2.THRESH_BINARY)
+    mask = cv2.bitwise_and(white, motion) if motion is not None else white
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_SIMPLE)
+    pcx, pcy = cx - x_min, cy - y_min
+    best, best_score = None, 0.0
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < 2 or area > 400:
+            continue
+        (bx, by), radius = cv2.minEnclosingCircle(cnt)
+        if radius < 1.5 or radius > 15:
+            continue
+        per = cv2.arcLength(cnt, True)
+        if per == 0:
+            continue
+        circ = 4 * np.pi * area / (per * per)
+        prox = max(0.0, 1.0 - np.hypot(bx - pcx, by - pcy) / win)
+        score = circ * area * (0.5 + 0.5 * prox)
+        if score > best_score:
+            best_score = score
+            best = (float(bx + x_min), float(by + y_min),
+                    min(1.0, score / 30.0) * 0.8)
+    if best is None:
+        return None
+    return {"x": best[0], "y": best[1], "w": 8.0, "h": 8.0, "conf": float(best[2])}
+
+
 class StaticFilter:
     """Suppress tracks that do not move: posts, the keeper, scoreboards.
 
