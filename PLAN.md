@@ -73,6 +73,14 @@ guided zoom) uses the 1280 engine; the **goal lock-on stays on the validated 102
 (switching it to 1280 broke the Route-C approach, reverted; goal confirmed t=1284.35 again);
 PASC phantom window still 0 visible fake markers.
 
+**12-15 END-OF-DAY — zoom-first ball detection (CODE WRITTEN, NOT YET VALIDATED, gated OFF):**
+user's architecture idea — detect the ball on a zoomed perspective view of the action
+(ball ~20 px, model's training scale) while the wide tiled pass keeps global awareness of
+players outside the zoom. Implemented in `vr180_pipeline.py` (+ `perspective_px_to_equirect`
+in `spherical_projection.py`), env-gated `VR180_ZOOMVIEW_BALL=1` (default OFF). Validation
+(goal t=1284.35, PASC phantom=0, FC-Dallas-855 flag clip) was interrupted by a terminal
+close → re-run next session (see memory `zoom_first_ball.md`), then enable + commit.
+
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
 is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while
