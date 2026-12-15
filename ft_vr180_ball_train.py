@@ -23,6 +23,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--lr0", type=float, default=0.0005)
     ap.add_argument("--name", default="vr180_ball_r1")
+    ap.add_argument("--out-model", default="ball_detector_yolo26m_vr180.pt")
     a = ap.parse_args()
     data = Path(a.data)
     if not data.exists():
@@ -40,8 +41,8 @@ def main():
     cands = sorted(Path("runs").rglob(f"{a.name}/weights/best.pt"),
                    key=lambda p: p.stat().st_mtime, reverse=True)
     if cands:
-        shutil.copy2(cands[0], "ball_detector_yolo26m_vr180.pt")
-        print(f"copied {cands[0]} -> ball_detector_yolo26m_vr180.pt")
+        shutil.copy2(cands[0], a.out_model)
+        print(f"copied {cands[0]} -> {a.out_model}")
     md = res.results_dict
     print("metrics mAP50=%.3f mAP50-95=%.3f" % (
         md.get("metrics/mAP50(B)", float("nan")),

@@ -62,6 +62,17 @@ best overall; CLAHE helps Route A patch GT 10→12/12 but hurts full-frame (33�
 sharpen/gamma/white-mask/top-hat/gray no net win → not adopted. Ball-label mining extended
 to all clips via grass-colour pitch ROI (`--auto-roi` in ft_vr180_ball_extract.py).
 
+**12-15 — ball resolution upgrade (validated, no retrain):** ball fine-tunes on mined
+labels (VR-only 253 pos, x-ray 3-channel input, mixed with 5,000 SoccerNet_H250 images)
+all collapsed on human GT → retraining abandoned (root cause: original ball model was
+trained on 3840×833 pitch crops with ~20 px balls; our mined targets are 4–6 px).
+Instead, raising the ball model's inference resolution 1024→**1280** (new TRT engine from
+the same weights) improves everything: flat coverage 33→37/50, median 2.2→1.8 px, ≤10 px
+.91→.97, Route A 10→11/12, Goal GT 9/9. Wired: open-play ball detection (full-frame +
+guided zoom) uses the 1280 engine; the **goal lock-on stays on the validated 1024 engine**
+(switching it to 1280 broke the Route-C approach, reverted; goal confirmed t=1284.35 again);
+PASC phantom window still 0 visible fake markers.
+
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
 is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while

@@ -75,7 +75,14 @@ TRACK_ACTIVATION = 0.0
 TRACK_MIN_HITS = 1
 MIN_BOX_H = 8.0
 BOX_ASPECT = (0.6, 8.0)      # height / width allowed for a standing player
-BALL_MODEL = "ball_detector_yolo26m.engine"
+_HAS_BALL1280 = Path(__file__).with_name("ball_detector_yolo26m_1280.engine").exists()
+BALL_MODEL = ("ball_detector_yolo26m_1280.engine" if _HAS_BALL1280
+              else "ball_detector_yolo26m.engine")
+BALL_IMGSZ = 1280 if _HAS_BALL1280 else 1024   # open-play ball detection
+# goal lock-on stays on the validated 1024 model: switching it to 1280 changed the
+# lock trail near the goal and broke the Route-C approach confirmation
+BALL_LOCK_MODEL = "ball_detector_yolo26m.engine"
+BALL_LOCK_IMGSZ = 1024
 PLAYER_MODEL = ("yolo26l_vr180.pt"
                 if Path(__file__).with_name("yolo26l_vr180.pt").exists()
                 else "yolo26l.pt")
@@ -323,6 +330,12 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     player_conf = PLAYER_CONF if player_conf is None else float(player_conf)
     player_model = __import__("ultralytics").YOLO(player_weights)
     ball_model = __import__("ultralytics").YOLO(BALL_MODEL) if ball else None
+    lock_ball_model = ball_model
+    if ball and goals and BALL_MODEL != BALL_LOCK_MODEL:
+        try:
+            lock_ball_model = __import__("ultralytics").YOLO(BALL_LOCK_MODEL)
+        except Exception:
+            lock_ball_model = ball_model
     ball_tracker = (BallTrailTracker(gate_px=100.0, min_hits=3, max_missed=10)
                     if ball_model is not None else None)
     tracker = PlayerTracker(max_missed=90, proximity_px=250,
@@ -450,7 +463,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     gp = None
                 goal_pose = {"P": np.array(cal["camera_pose"]["position_m"], float),
                              "rvec": np.array(cal["camera_pose"]["rotation_vector"], float)}
-                lock = BallLockOn(ball_model, W, H, pitch_poly=gp,
+                lock = BallLockOn(lock_ball_model, W, H, pitch_poly=gp,
+                                  imgsz=BALL_LOCK_IMGSZ,
                                   candidate_filter=pitch_roi_filter(cal, W, H))
             # The calibration's projected goal box is off the paint (ground-line
             # dominated, far corners ill-conditioned). Anchor the BOX to the user's
@@ -615,7 +629,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             ball_frame = content if fisheye_conv else raw
             if enh == "clahe":
                 ball_frame, _ = _enhance_frame(ball_frame, "clahe")
-            r = ball_model.predict(ball_frame, imgsz=1024, conf=BALL_CAND_CONF,
+            r = ball_model.predict(ball_frame, imgsz=BALL_IMGSZ, conf=BALL_CAND_CONF,
                                    verbose=False)[0]
             cands = []
             if r.boxes is not None:
@@ -656,7 +670,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     extra = guided_zoom_candidates(
                         ball_model, proc, px, py, win=BALL_ZOOM_WIN,
                         up=BALL_ZOOM_UP, conf=BALL_ZOOM_CONF,
-                        gate=BALL_ZOOM_GATE)
+                        gate=BALL_ZOOM_GATE, imgsz=BALL_IMGSZ)
                     if ball_blob:
                         blob = motion_blob_near_prediction(
                             prev_gray, cv2.cvtColor(proc, cv2.COLOR_BGR2GRAY),
