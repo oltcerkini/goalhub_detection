@@ -53,6 +53,15 @@ coverage (baseline 35), median 2.1 px, ≤10 px 0.95; PASC phantom window → 0 
 markers. Also made the fisheye vertical shift deterministic per clip (median of 10 frames,
 stored in upload meta) so app trace frames and pipeline frames align.
 
+**12-15 later — normal-looking output camera + enhancement tests (no detection changes):**
+follow-camera video now renders **clean 1920×1080** from the un-annotated frame, default
+**FOV 50° zoom**, follows a confident ball (conf ≥0.30, not predicted) or the play centroid,
+smoothly panned; `--follow-overlay` restores boxes, `--follow-fov` tunes zoom. Render-only —
+detection/tracking untouched. Enhancement-on-input ("x-ray") tested on ball GT: raw stays
+best overall; CLAHE helps Route A patch GT 10→12/12 but hurts full-frame (33→25/50);
+sharpen/gamma/white-mask/top-hat/gray no net win → not adopted. Ball-label mining extended
+to all clips via grass-colour pitch ROI (`--auto-roi` in ft_vr180_ball_extract.py).
+
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
 is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while

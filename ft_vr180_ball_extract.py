@@ -48,6 +48,8 @@ def main():
                     help="px the ball must have moved over >=0.45 s (kills jitter/static)")
     ap.add_argument("--save-neg", action="store_true",
                     help="also emit empty-label frames while searching (default off)")
+    ap.add_argument("--auto-roi", action="store_true",
+                    help="derive the pitch polygon from the grass colour (no trace needed)")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -71,6 +73,13 @@ def main():
         if not ok:
             cap.release(); continue
         c0, meta = normalize_frame(raw, span=180.0, region=a.region)
+        fisheye_shift = None
+        if meta.get("fisheye"):
+            import dual_fisheye as _df
+            fisheye_shift = _df.clip_pitch_shift(path)
+            if fisheye_shift is not None:
+                c0, meta = normalize_frame(raw, span=180.0, region=a.region,
+                                           fisheye_shift=fisheye_shift)
         region = meta["region"]
         H, W = c0.shape[:2]
         if W / max(1, H) < 1.3 or W / max(1, H) > 5.0:
@@ -82,6 +91,9 @@ def main():
         if a.trace:
             import json as _json
             poly = pitch_polygon_from_trace(_json.load(open(a.trace)), W, H)
+        elif a.auto_roi:
+            from spherical_tiling import grass_roi_polygon
+            poly = grass_roi_polygon(c0, hue=(18, 100))
         def _in_poly(x, y):
             if poly is None:
                 return True
@@ -131,7 +143,8 @@ def main():
                     fidx += 1
                     continue
                 t = fidx / fps
-                frame, _ = normalize_frame(raw, span=180.0, region=region)
+                frame, _ = normalize_frame(raw, span=180.0, region=region,
+                                           fisheye_shift=fisheye_shift)
                 if frame.shape[0] != H or frame.shape[1] != W:
                     frame = cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA)
                 if lock.state == "locked":
