@@ -45,6 +45,14 @@ camera so the field sits inside the fixed tile grid. Pipeline ball path switched
 for converted clips. Verified: PASC clip slice detects ~37 people/frame (incl. spectators;
 ROI filtering needs a trace as usual), app frame-grab converts, equirect clips unchanged.
 
+**12-15 — ball phantom-trail fix (found on the PASC clip):** guided zoom was sustaining
+fake ball tracks on winter-grass texture (zoom hits conf 0.2–0.68 on grass flecks). Now zoom
+may only sustain a track ≤25 frames after a *confident* full-frame hit (conf ≥0.10) near it,
+and the trail marker is drawn only when conf ≥0.30 and not predicted. Flat-clip eval: 37/50
+coverage (baseline 35), median 2.1 px, ≤10 px 0.95; PASC phantom window → 0 visible fake
+markers. Also made the fisheye vertical shift deterministic per clip (median of 10 frames,
+stored in upload meta) so app trace frames and pipeline frames align.
+
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
 is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while
