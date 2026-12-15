@@ -46,7 +46,8 @@ from goal_detect import (detect_goal_entries, goal_mouth_polygon,      # noqa: E
                          pitch3d_to_equirect)
 from goal_anchor import GoalAnchor                          # noqa: E402
 from team_classifier import TeamClassifier                  # noqa: E402
-from spherical_projection import equirect_to_perspective    # noqa: E402
+from spherical_projection import (equirect_to_perspective,       # noqa: E402
+                                  perspective_px_to_equirect)
 
 # Player box colours (BGR): red = Team A, blue = Team B, yellow = Other
 # (referee/keeper/staff), grey = unknown/unclassified.
@@ -68,6 +69,15 @@ BALL_ZOOM_CONF = 0.10        # tuned: 0.03 let a clutter frame through >40px off
 BALL_ZOOM_GATE = 60          # = tracker match gate (<= gate_px=100)
 BALL_ZOOM_MAX_STREAK = 25    # zoom may sustain at most N frames after a full-frame hit
 BALL_FULL_CONF = 0.10        # a full-frame hit must be >= this conf to re-arm zoom
+# Zoom-first ball detection: detect the ball on a zoomed perspective view of the
+# action (ball ~20px, the model's training scale); the wide pass stays as awareness.
+BALL_ZOOMVIEW_FOV = 50.0
+BALL_ZOOMVIEW_W, BALL_ZOOMVIEW_H = 1920, 1080
+BALL_ZOOMVIEW_CONF = 0.20
+BALL_ZOOMVIEW_ALPHA = 0.12
+# Default OFF until validated (the validation run was interrupted by a terminal close):
+# enable with env VR180_ZOOMVIEW_BALL=1, then flip to default once it passes.
+BALL_ZOOMVIEW_ENABLED = __import__("os").environ.get("VR180_ZOOMVIEW_BALL", "0") == "1"
 # ByteTrack's default activation (0.25) drops far players that the tiled
 # detector finds at 0.10-0.25. Activating at 0 -> det_thresh 0.10, so every
 # kept detection can start a track; the hit filter below removes one-frame noise.
@@ -365,6 +375,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     prev_ball_xy = None        # last emitted ball pos (content px) — guided re-detection
     prev_ball_fidx = -(10 ** 9)
     last_full_ball_fidx = -(10 ** 9)   # last frame a confident FULL-FRAME hit backed the track
+    zv_yaw, zv_pitch, zv_init = 0.0, -25.0, False   # zoom-view camera for ball detection
     prev_gray = None           # previous content gray (motion-blob fallback)
     # goal detection (optional; needs a valid calibration with traced goal frames)
     lock = None
@@ -656,6 +667,74 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                             continue
                     cands.append({"x": cx, "y": cy, "w": w, "h": h,
                                   "conf": float(s)})
+            # Zoom-first ball detection: aim a zoomed perspective camera at the action
+            # (ball prediction if tracked, else the players' centroid) and detect the
+            # ball on that view where it is ~20 px (the model's training scale).
+            # Mapped back to content px and fed to the same tracker; the wide pass above
+            # keeps global awareness so nothing outside the zoom is lost.
+            if BALL_ZOOMVIEW_ENABLED and proc.shape[:2] == (H, W):
+                if prev_ball_xy is not None and 0 <= fidx - prev_ball_fidx <= 8:
+                    ztgt = prev_ball_xy
+                elif tracks:
+                    ztgt = (float(np.median([p["eq_ground"][0] for p in tracks])),
+                            float(np.median([p["eq_ground"][1] for p in tracks])))
+                else:
+                    ztgt = (W * 0.5, H * 0.55)
+                tyaw = (ztgt[0] / W - 0.5) * span
+                tvspan = vspan if vspan else 180.0
+                tpitch = (0.5 - ztgt[1] / H) * tvspan
+                if not zv_init:
+                    zv_yaw, zv_pitch, zv_init = tyaw, tpitch, True
+                else:
+                    _a = 1.0 - (1.0 - BALL_ZOOMVIEW_ALPHA) ** (max(step, 1) * 30.0 / max(fps, 1.0))
+                    zv_yaw += _a * (tyaw - zv_yaw)
+                    zv_pitch += _a * (tpitch - zv_pitch)
+                zv_pitch = float(np.clip(zv_pitch, -70.0, 15.0))
+                zv = equirect_to_perspective(proc, zv_yaw, zv_pitch,
+                                             BALL_ZOOMVIEW_FOV, BALL_ZOOMVIEW_W,
+                                             BALL_ZOOMVIEW_H, h_span_deg=span,
+                                             v_span_deg=tvspan)
+                rz = ball_model.predict(zv, imgsz=BALL_IMGSZ, conf=BALL_ZOOMVIEW_CONF,
+                                        verbose=False)[0]
+                zc = []
+                if rz.boxes is not None:
+                    for c, sc, bb in zip(rz.boxes.cls.cpu().numpy().astype(int),
+                                         rz.boxes.conf.cpu().numpy(),
+                                         rz.boxes.xyxy.cpu().numpy()):
+                        if c != 0:
+                            continue
+                        zx1, zy1, zx2, zy2 = map(float, bb)
+                        zw, zh = zx2 - zx1, zy2 - zy1
+                        if not (4.0 <= zw <= 120.0 and 4.0 <= zh <= 120.0
+                                and 0.4 <= zw / zh <= 2.5):
+                            continue
+                        zcx, zcy = (zx1 + zx2) / 2.0, (zy1 + zy2) / 2.0
+                        ex, ey = perspective_px_to_equirect(
+                            zcx, zcy, zv_yaw, zv_pitch, BALL_ZOOMVIEW_FOV,
+                            BALL_ZOOMVIEW_W, BALL_ZOOMVIEW_H, W, H,
+                            h_span_deg=span, v_span_deg=tvspan)
+                        ex2, ey2 = perspective_px_to_equirect(
+                            zcx + zw / 2.0, zcy + zh / 2.0, zv_yaw, zv_pitch,
+                            BALL_ZOOMVIEW_FOV, BALL_ZOOMVIEW_W, BALL_ZOOMVIEW_H,
+                            W, H, h_span_deg=span, v_span_deg=tvspan)
+                        ew, eh = 2.0 * abs(ex2 - ex), 2.0 * abs(ey2 - ey)
+                        if not (2.0 <= ew <= 100.0 and 2.0 <= eh <= 100.0):
+                            continue
+                        if trace_poly is not None:
+                            if cv2.pointPolygonTest(trace_poly, (float(ex), float(ey)),
+                                                    True) < -20.0:
+                                continue
+                        elif metric and metric["valid"]:
+                            if metric["on_pitch"](ex, ey) is False:
+                                continue
+                        # an honest ball cannot sit inside a player's body
+                        if any(_in_player_body(ex, ey, p["bbox"]) for p in tracks):
+                            continue
+                        zc.append({"x": float(ex), "y": float(ey), "w": ew, "h": eh,
+                                   "conf": float(sc)})
+                if zc:
+                    cands = merge_candidates(cands + zc, radius=14.0)
+
             # Guided local re-detection while a track is live: if the full-frame
             # pass didn't find the ball near its predicted position, zoom into that
             # spot (and optionally search a motion blob) so a small ball isn't lost.

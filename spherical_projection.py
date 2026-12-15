@@ -102,3 +102,25 @@ def equirect_to_perspective(equirect_img, yaw_deg, pitch_deg, fov_deg, out_w, ou
 
     return cv2.remap(equirect_img, map_x, map_y,
                      interpolation=cv2.INTER_LINEAR, borderMode=border)
+
+
+def perspective_px_to_equirect(u, v, yaw_deg, pitch_deg, fov_deg, out_w, out_h,
+                               eq_w, eq_h, h_span_deg=180.0, v_span_deg=180.0):
+    """Inverse pixel mapping of equirect_to_perspective: perspective (u,v) ->
+    equirect (x,y) float coords (same conventions)."""
+    fx = (out_w / 2.0) / np.tan(np.radians(fov_deg) / 2.0)
+    fy = fx
+    cx, cy = out_w / 2.0, out_h / 2.0
+    yaw, pitch = np.radians(yaw_deg), np.radians(pitch_deg)
+    fwd = np.array([np.sin(yaw) * np.cos(pitch), np.sin(pitch),
+                    np.cos(yaw) * np.cos(pitch)], dtype=np.float64)
+    right = np.cross(np.array([0.0, 1.0, 0.0]), fwd)
+    right /= np.linalg.norm(right)
+    up = np.cross(fwd, right)
+    x = (float(u) - cx) / fx
+    y = (float(v) - cy) / fy
+    d = fwd + x * right - y * up
+    d /= np.linalg.norm(d)
+    rp = float(np.arcsin(np.clip(d[1], -1.0, 1.0)))
+    ry = float(np.arctan2(d[0], d[2]))
+    return ((np.degrees(ry) / h_span_deg) + 0.5) * eq_w,            (0.5 - np.degrees(rp) / v_span_deg) * eq_h
