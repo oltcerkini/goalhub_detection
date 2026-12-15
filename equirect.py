@@ -80,7 +80,8 @@ def de_stereo(frame, layout):
 # --------------------------------------------------------------------------- #
 # normalize
 # --------------------------------------------------------------------------- #
-def normalize_frame(frame, span=None, layout=None, region=None):
+def normalize_frame(frame, span=None, layout=None, region=None,
+                    fisheye_shift=None):
     """raw BGR frame -> (canonical equirect content BGR, meta).
 
     meta = {"layout", "region": [x,y,w,h], "size": [W,H], "span"}
@@ -92,12 +93,14 @@ def normalize_frame(frame, span=None, layout=None, region=None):
     eye = de_stereo(frame, layout)
     if layout in ("sbs", "mono") and eye.shape[1] / max(1, eye.shape[0]) < 1.2:
         import dual_fisheye as _df
-        eq = _df.to_equirect_auto(eye)
+        if fisheye_shift is None:
+            fisheye_shift = _df.estimate_shift_eye(eye)
+        eq = _df.to_equirect_auto(eye, shift_deg=float(fisheye_shift))
         hh, ww = eq.shape[:2]
         meta = {"layout": layout, "region": [0, 0, ww, hh],
                 "size": [ww, hh],
                 "span": float(span if span is not None else 180.0),
-                "fisheye": True}
+                "fisheye": True, "fisheye_shift": float(fisheye_shift)}
         return eq, meta
     region = list(region) if region else list(detect_content_region(eye))
     x, y, w, h = region

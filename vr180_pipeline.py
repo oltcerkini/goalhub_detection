@@ -66,6 +66,8 @@ BALL_ZOOM_WIN = 180
 BALL_ZOOM_UP = 3.0
 BALL_ZOOM_CONF = 0.10        # tuned: 0.03 let a clutter frame through >40px off
 BALL_ZOOM_GATE = 60          # = tracker match gate (<= gate_px=100)
+BALL_ZOOM_MAX_STREAK = 25    # zoom may sustain at most N frames after a full-frame hit
+BALL_FULL_CONF = 0.10        # a full-frame hit must be >= this conf to re-arm zoom
 # ByteTrack's default activation (0.25) drops far players that the tiled
 # detector finds at 0.10-0.25. Activating at 0 -> det_thresh 0.10, so every
 # kept detection can start a track; the hit filter below removes one-frame noise.
@@ -331,11 +333,24 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     cap.set(cv2.CAP_PROP_POS_MSEC, start_s * 1000.0)
+    # clip-level vertical shift for dual-fisheye clips (must match the app's
+    # trace frame: prefer the upload meta sidecar, else compute from the file)
+    fisheye_shift = None
+    try:
+        _mp = Path(video).with_suffix(".meta.json")
+        if _mp.exists():
+            fisheye_shift = json.loads(_mp.read_text()).get("fisheye_shift")
+        if fisheye_shift is None:
+            import dual_fisheye as _df
+            fisheye_shift = _df.clip_pitch_shift(video)
+    except Exception:
+        fisheye_shift = None
 
     grid = None
     frames, ball_trail = [], []
     prev_ball_xy = None        # last emitted ball pos (content px) — guided re-detection
     prev_ball_fidx = -(10 ** 9)
+    last_full_ball_fidx = -(10 ** 9)   # last frame a confident FULL-FRAME hit backed the track
     prev_gray = None           # previous content gray (motion-blob fallback)
     # goal detection (optional; needs a valid calibration with traced goal frames)
     lock = None
@@ -380,7 +395,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             break
         if n % step:
             n += 1; continue
-        content, meta = normalize_frame(raw, span=span, region=region)
+        content, meta = normalize_frame(raw, span=span, region=region,
+                                         fisheye_shift=fisheye_shift)
         proc, enh = _enhance_frame(content, enhance)
         enh_counts[enh] = enh_counts.get(enh, 0) + 1
         if W is None:
@@ -628,8 +644,10 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             # Guided local re-detection while a track is live: if the full-frame
             # pass didn't find the ball near its predicted position, zoom into that
             # spot (and optionally search a motion blob) so a small ball isn't lost.
+            cands_full = list(cands)   # snapshot before zoom injection
             if (ball_zoom and prev_ball_xy is not None
                     and 0 <= fidx - prev_ball_fidx <= 3
+                    and fidx - last_full_ball_fidx <= BALL_ZOOM_MAX_STREAK
                     and proc.shape[:2] == (H, W)):
                 px, py = prev_ball_xy
                 if not any(np.hypot(c["x"] - px, c["y"] - py) <= BALL_ZOOM_GATE
@@ -651,6 +669,10 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 bx, by = float(best["x"]), float(best["y"])
                 prev_ball_xy = (bx, by)
                 prev_ball_fidx = fidx
+                if any(np.hypot(c["x"] - bx, c["y"] - by) <= BALL_ZOOM_GATE
+                       and float(c.get("conf", 0)) >= BALL_FULL_CONF
+                       for c in cands_full):
+                    last_full_ball_fidx = fidx
                 rec = {"eq": [round(bx, 1), round(by, 1)],
                        "conf": round(float(best["conf"]), 3),
                        "id": int(best["id"])}
@@ -711,7 +733,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
                     cv2.putText(vis, f"goal:{_side}", (_tx, _ty),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
-            if ball_rec:
+            if (ball_rec and ball_rec.get("conf", 0) >= DISPLAY_BALL_CONF
+                    and not ball_rec.get("predicted")):
                 cv2.circle(vis, tuple(int(v) for v in ball_rec["eq"]), 12, (0, 215, 255), 2)
             # Honest ball marker: a real ball cannot be inside a player. When the
             # lock-on point lands on a body in a crowd, say "ball lost" rather than

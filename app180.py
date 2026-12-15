@@ -54,6 +54,14 @@ def _grab_normalized_frame(video_path: str, frame_idx: int):
     if not ok:
         return None, None
     content, meta = normalize_frame(frame)
+    if meta.get("fisheye"):
+        try:
+            import dual_fisheye as _df
+            sh = _df.clip_pitch_shift(video_path)
+            if sh is not None:
+                content, meta = normalize_frame(frame, fisheye_shift=sh)
+        except Exception:
+            pass
     return content, meta
 
 
@@ -108,7 +116,8 @@ async def upload(file: UploadFile = File(...), frame: int = Form(240)):
                 [cv2.IMWRITE_JPEG_QUALITY, 90])
     # pin the crop so every processed frame is normalized exactly like this one
     (UPLOAD_DIR / f"{video_id}.meta.json").write_text(json.dumps(
-        {"region": meta["region"], "span": meta["span"], "layout": meta["layout"]}))
+        {"region": meta["region"], "span": meta["span"], "layout": meta["layout"],
+         "fisheye_shift": meta.get("fisheye_shift")}))
     return {"video_id": video_id, "video_name": video_name, "frame_name": frame_name,
             "frame_url": f"/api/media/{frame_name}",
             "width": int(content.shape[1]), "height": int(content.shape[0]),

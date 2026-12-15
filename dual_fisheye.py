@@ -164,26 +164,82 @@ def to_equirect(eye_bgr, out_w=2400, vspan_deg=120.0, pitch_shift_deg=0.0):
 
 
 _AUTO_SHIFT = {}
+_CLIP_SHIFT_CACHE = {}
 
 
-def to_equirect_auto(eye_bgr, out_w=2400, vspan_deg=120.0, target_top_deg=2.0):
-    """Convert with auto vertical re-centering: these cameras are tilted, so the
-    field's top row sits ~+10 deg; shift it to +2 deg so the pipeline's fixed
-    tile grid (rows -15/-45, covering +3..-63) actually contains the players."""
-    key = (int(eye_bgr.shape[0]), int(eye_bgr.shape[1]), int(out_w),
-           float(vspan_deg))
-    shift = _AUTO_SHIFT.get(key)
-    if shift is None:
-        eq0 = to_equirect(eye_bgr, out_w, vspan_deg, 0.0)
-        hsv = cv2.cvtColor(eq0, cv2.COLOR_BGR2HSV)
-        h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-        H, W = h.shape
-        band = slice(W // 2 - 300, W // 2 + 300)
-        turf = (h[:, band] >= 18) & (h[:, band] <= 100) &                (s[:, band] > 25) & (v[:, band] > 70)
-        frac = turf.mean(axis=1)
-        rows = np.where(frac >= 0.5)[0]
-        y_top = int(rows.min()) if len(rows) else int(H * 0.4)
-        p_top = (0.5 - y_top / H) * vspan_deg
-        shift = float(np.clip(p_top - target_top_deg, -20.0, 35.0))
-        _AUTO_SHIFT[key] = shift
+def _turf_top_row(eq):
+    hsv = cv2.cvtColor(eq, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    H, W = h.shape
+    band = slice(W // 2 - 300, W // 2 + 300)
+    turf = (h[:, band] >= 18) & (h[:, band] <= 100) &            (s[:, band] > 25) & (v[:, band] > 70)
+    frac = turf.mean(axis=1)
+    win = 25
+    sm = np.convolve(frac, np.ones(win) / win, mode="valid")
+    rows = np.where(sm >= 0.9)[0]
+    return int(rows.min()) if len(rows) else int(H * 0.4)
+
+
+def estimate_shift_eye(eye_bgr, out_w=2400, vspan_deg=120.0, target_top_deg=2.0):
+    """Vertical shift so the field's top row sits at target_top_deg (per frame)."""
+    eq = to_equirect(eye_bgr, out_w, vspan_deg, 0.0)
+    y = _turf_top_row(eq)
+    H = eq.shape[0]
+    p_top = (0.5 - y / H) * vspan_deg
+    return float(np.clip(p_top - target_top_deg, -20.0, 35.0))
+
+
+def clip_pitch_shift(video_path, out_w=2400, vspan_deg=120.0, n_frames=10,
+                     target_top_deg=2.0):
+    """Deterministic clip-level vertical shift (median over n_frames evenly
+    spread through the file). The app's trace frame and every pipeline frame
+    must use the SAME shift, so compute it from the file, not the frame."""
+    key = (str(video_path), int(out_w), float(vspan_deg))
+    if key in _CLIP_SHIFT_CACHE:
+        return _CLIP_SHIFT_CACHE[key]
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return None
+    N = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if N <= 0:
+        cap.release()
+        return None
+    ys, H = [], None
+    for k in range(n_frames):
+        fi = int(N * (k + 0.5) / n_frames)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
+        ok, raw = cap.read()
+        if not ok:
+            continue
+        try:
+            eye, _ = eye_from_raw(raw)
+        except Exception:
+            continue
+        if eye.shape[1] / max(1, eye.shape[0]) >= 1.2:
+            continue
+        eq = to_equirect(eye, out_w, vspan_deg, 0.0)
+        ys.append(_turf_top_row(eq))
+        H = eq.shape[0]
+    cap.release()
+    if not ys or H is None:
+        return None
+    p_top = (0.5 - float(np.median(ys)) / H) * vspan_deg
+    sh = float(np.clip(p_top - target_top_deg, -20.0, 35.0))
+    _CLIP_SHIFT_CACHE[key] = sh
+    return sh
+
+
+def to_equirect_auto(eye_bgr, out_w=2400, vspan_deg=120.0, target_top_deg=2.0,
+                     shift_deg=None):
+    """Convert with vertical re-centering. Pass the clip-level shift when known
+    (preferred); otherwise estimate from this frame (cached per eye shape)."""
+    if shift_deg is None:
+        key = (int(eye_bgr.shape[0]), int(eye_bgr.shape[1]), int(out_w),
+               float(vspan_deg))
+        shift = _AUTO_SHIFT.get(key)
+        if shift is None:
+            shift = estimate_shift_eye(eye_bgr, out_w, vspan_deg, target_top_deg)
+            _AUTO_SHIFT[key] = shift
+    else:
+        shift = float(shift_deg)
     return to_equirect(eye_bgr, out_w, vspan_deg, shift)
