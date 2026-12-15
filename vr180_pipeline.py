@@ -270,7 +270,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         roi_margin_frac=0.08, track_activation=TRACK_ACTIVATION,
         track_min_hits=TRACK_MIN_HITS, vspan=None, enhance=ENHANCE, verbose=True,
         goals=False, ball_zoom=True, ball_blob=False, overlay_calibration=None,
-        player_weights=None, player_conf=None):
+        player_weights=None, player_conf=None,
+        follow_fov=50.0, follow_w=1920, follow_h=1080, follow_clean=True):
     # region: pin the content crop [x,y,w,h]. The auto-detector can drift a few px
     # between frames; when the calibration trace was drawn on one frame, every
     # frame must be cropped identically or the pose is applied to a shifted space.
@@ -372,7 +373,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     fwriter = None
     cam_yaw, cam_pitch = 0.0, -30.0      # virtual follow-camera state (deg)
     cam_init = False
-    FOLLOW_FOV, FW, FH = 70.0, 1280, 720
+    FOLLOW_FOV, FW, FH = float(follow_fov), int(follow_w), int(follow_h)
     W = H = None
     metric = None
     roi_poly = None
@@ -770,9 +771,11 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                                              max(fps / max(step, 1), 1.0), (W, H))
                 writer.write(vis)
             if follow is not None:
-                # target the ball if tracked, else the players' ground centroid
+                # target a CONFIDENT measured ball, else the players' ground centroid
                 tgt = None
-                if ball_rec:
+                _ball_ok = bool(ball_rec and ball_rec.get("conf", 0) >= DISPLAY_BALL_CONF
+                                and not ball_rec.get("predicted"))
+                if _ball_ok:
                     tgt = (ball_rec["eq"][0], ball_rec["eq"][1])
                 elif tracks:
                     tgt = (float(np.median([p["eq_ground"][0] for p in tracks])),
@@ -784,7 +787,11 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         dt=max(step, 1) / max(fps, 1.0), span=span, eq_w=W, eq_h=H,
                         alpha=(1.0 if not cam_init else 0.1))
                     cam_init = True
-                view = equirect_to_perspective(vis, cam_yaw, cam_pitch, FOLLOW_FOV,
+                # clean normal-looking camera: render from the un-annotated frame
+                fsrc = proc if follow_clean else vis
+                if fsrc.shape[1] != W or fsrc.shape[0] != H:
+                    fsrc = cv2.resize(fsrc, (W, H), interpolation=cv2.INTER_AREA)
+                view = equirect_to_perspective(fsrc, cam_yaw, cam_pitch, FOLLOW_FOV,
                                                FW, FH, h_span_deg=span, v_span_deg=vspan)
                 if fwriter is None:
                     fwriter = cv2.VideoWriter(follow, cv2.VideoWriter_fourcc(*"mp4v"),
@@ -951,6 +958,10 @@ def main():
                     help="player detector weights (default: PLAYER_MODEL)")
     ap.add_argument("--player-conf", type=float, default=None,
                     help="player detection confidence on tiles (default: PLAYER_CONF)")
+    ap.add_argument("--follow-fov", type=float, default=50.0,
+                    help="horizontal FOV (deg) of the virtual follow camera (smaller=more zoomed)")
+    ap.add_argument("--follow-overlay", action="store_true",
+                    help="draw player boxes/labels on the follow video (default: clean)")
     a = ap.parse_args()
     res = run(a.video, a.calibration, a.span, start_s=a.start, max_frames=a.frames,
               step=a.step, ball=not a.no_ball, region=a.region, render=a.render,
@@ -960,7 +971,8 @@ def main():
               vspan=a.vspan, enhance=a.enhance, goals=a.goals,
               ball_zoom=not a.no_ball_zoom, ball_blob=a.ball_blob,
               overlay_calibration=a.overlay_calibration,
-              player_weights=a.player_model, player_conf=a.player_conf)
+              player_weights=a.player_model, player_conf=a.player_conf,
+              follow_fov=a.follow_fov, follow_clean=not a.follow_overlay)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(res, indent=1))
     print(f"wrote {a.out}")
