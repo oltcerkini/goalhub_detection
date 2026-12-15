@@ -592,14 +592,18 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         # ball: low-confidence full-frame candidates -> temporal trail tracker
         ball_rec = None
         if ball_model is not None:
-            ball_frame = raw
+            # For converted dual-fisheye clips the raw frame is not in the same
+            # (linear) space as the content, so run the ball model on content.
+            fisheye_conv = bool(meta.get("fisheye"))
+            ball_frame = content if fisheye_conv else raw
             if enh == "clahe":
-                ball_frame, _ = _enhance_frame(raw, "clahe")
+                ball_frame, _ = _enhance_frame(ball_frame, "clahe")
             r = ball_model.predict(ball_frame, imgsz=1024, conf=BALL_CAND_CONF,
                                    verbose=False)[0]
             cands = []
             if r.boxes is not None:
-                rx, ry = meta["region"][0], meta["region"][1]
+                rx, ry = ((0, 0) if fisheye_conv
+                          else (meta["region"][0], meta["region"][1]))
                 for c, s, b in zip(r.boxes.cls.cpu().numpy().astype(int),
                                    r.boxes.conf.cpu().numpy(),
                                    r.boxes.xyxy.cpu().numpy()):

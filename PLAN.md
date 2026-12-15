@@ -38,6 +38,13 @@ collapsed 0/12 & 0/9; baseline kept; auto-label lock-on latches onto static side
 without a pitch ROI). Team fixes: sample jersey colour from clean frame (not the overlaid
 `vis`), drop 1-sample tracks from clustering.
 
+**12-15 — dual-fisheye clips now run through the pipeline/app:** `equirect.normalize_frame`
+auto-detects raw dual-fisheye SBS/mono input (portrait eye) and converts it to a 2400×1600
+equirect (vspan 120) via `dual_fisheye.to_equirect_auto`, which auto-shifts the tilted
+camera so the field sits inside the fixed tile grid. Pipeline ball path switched to content
+for converted clips. Verified: PASC clip slice detects ~37 people/frame (incl. spectators;
+ROI filtering needs a trace as usual), app frame-grab converts, equirect clips unchanged.
+
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
 is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while

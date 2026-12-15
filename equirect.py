@@ -85,9 +85,20 @@ def normalize_frame(frame, span=None, layout=None, region=None):
 
     meta = {"layout", "region": [x,y,w,h], "size": [W,H], "span"}
     Pass span to force the yaw span; otherwise VR180 (180) is assumed.
+    Raw dual-fisheye SBS/mono input (portrait eyes, e.g. PASC "VR180" uploads)
+    is converted to a square 180x180 equirect; meta["fisheye"] marks it.
     """
     layout = layout or detect_layout(frame)
     eye = de_stereo(frame, layout)
+    if layout in ("sbs", "mono") and eye.shape[1] / max(1, eye.shape[0]) < 1.2:
+        import dual_fisheye as _df
+        eq = _df.to_equirect_auto(eye)
+        hh, ww = eq.shape[:2]
+        meta = {"layout": layout, "region": [0, 0, ww, hh],
+                "size": [ww, hh],
+                "span": float(span if span is not None else 180.0),
+                "fisheye": True}
+        return eq, meta
     region = list(region) if region else list(detect_content_region(eye))
     x, y, w, h = region
     content = eye[y:y + h, x:x + w]

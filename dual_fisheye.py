@@ -116,3 +116,74 @@ def tile_grid_dirs(yaws=(-55.0, 0.0, 55.0), pitches=(-45.0, -15.0, 15.0, 45.0)):
 def render_tile(eye, maps):
     return cv2.remap(eye, maps[0], maps[1], cv2.INTER_LINEAR,
                      borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+
+
+# ---------------------------------------------------------------------------
+# Full equirect conversion (for running the pipeline/app on fisheye clips).
+# Produces a square 180x180 equirect (equal deg/px both axes) using the same
+# anamorphic equidistant fisheye model as the tile renderer.
+# ---------------------------------------------------------------------------
+_EQ_CACHE = {}
+
+
+def equirect_maps(eye_shape, out_w=2400, vspan_deg=120.0, pitch_shift_deg=0.0):
+    """Output equirect: yaw spans the full 180 deg over out_w, pitch spans
+    vspan_deg (centred on the horizon) over out_h = out_w*vspan/180. Matches the
+    pipeline convention x=(yaw/180+.5)W, y=(.5-pitch/vspan)H (vspan=_auto_vspan).
+    pitch_shift_deg rotates the sampled scene vertically (camera tilt)."""
+    key = (int(eye_shape[0]), int(eye_shape[1]), int(out_w), float(vspan_deg),
+           round(float(pitch_shift_deg), 3))
+    if key in _EQ_CACHE:
+        return _EQ_CACHE[key]
+    h, w = eye_shape[:2]
+    cx, cy, rx, ry = w / 2.0, h / 2.0, w / 2.0, h / 2.0
+    out_h = int(round(out_w * vspan_deg / 180.0))
+    yaw = (((np.arange(out_w, dtype=np.float32) + 0.5) / out_w - 0.5)
+           * np.pi)[None, :]
+    vs = np.radians(vspan_deg)
+    pit = (vs / 2.0 - (np.arange(out_h, dtype=np.float32) + 0.5)
+           / out_h * vs + np.radians(pitch_shift_deg))[:, None]
+    cp = np.cos(pit)
+    X = cp * np.sin(yaw)
+    Y = np.broadcast_to(np.sin(pit), (out_h, out_w))
+    Z = cp * np.cos(yaw)
+    theta = np.arccos(np.clip(Z, -1.0, 1.0))
+    s = np.hypot(X, Y)
+    s = np.where(s < 1e-6, 1.0, s)
+    rho = theta / (np.pi / 2.0)
+    mx = (cx + rx * rho * (X / s)).astype(np.float32)
+    my = (cy + ry * rho * (-Y / s)).astype(np.float32)
+    _EQ_CACHE[key] = (mx, my)
+    return mx, my
+
+
+def to_equirect(eye_bgr, out_w=2400, vspan_deg=120.0, pitch_shift_deg=0.0):
+    mx, my = equirect_maps(eye_bgr.shape, out_w, vspan_deg, pitch_shift_deg)
+    return cv2.remap(eye_bgr, mx, my, cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+
+
+_AUTO_SHIFT = {}
+
+
+def to_equirect_auto(eye_bgr, out_w=2400, vspan_deg=120.0, target_top_deg=2.0):
+    """Convert with auto vertical re-centering: these cameras are tilted, so the
+    field's top row sits ~+10 deg; shift it to +2 deg so the pipeline's fixed
+    tile grid (rows -15/-45, covering +3..-63) actually contains the players."""
+    key = (int(eye_bgr.shape[0]), int(eye_bgr.shape[1]), int(out_w),
+           float(vspan_deg))
+    shift = _AUTO_SHIFT.get(key)
+    if shift is None:
+        eq0 = to_equirect(eye_bgr, out_w, vspan_deg, 0.0)
+        hsv = cv2.cvtColor(eq0, cv2.COLOR_BGR2HSV)
+        h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        H, W = h.shape
+        band = slice(W // 2 - 300, W // 2 + 300)
+        turf = (h[:, band] >= 18) & (h[:, band] <= 100) &                (s[:, band] > 25) & (v[:, band] > 70)
+        frac = turf.mean(axis=1)
+        rows = np.where(frac >= 0.5)[0]
+        y_top = int(rows.min()) if len(rows) else int(H * 0.4)
+        p_top = (0.5 - y_top / H) * vspan_deg
+        shift = float(np.clip(p_top - target_top_deg, -20.0, 35.0))
+        _AUTO_SHIFT[key] = shift
+    return to_equirect(eye_bgr, out_w, vspan_deg, shift)
