@@ -207,6 +207,24 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
   6.42→0.90 px, probe shaky/clean); `_auto_stabilize` returns True/False correctly on the
   synthetic clips; TestClient smoke: GET / 200 (template has the new fields), POST
   /api/process {} → 400.
+
+**12-16 evening — REFEREE / ROLE CLASSIFIER (trained, measured → NEGATIVE, not adopted):**
+- Task: 3-class player / referee / goalkeeper from torso crops. Labels: annotation_teams
+  A/B = player; O split by the visual labelling notes (refs yellow: 1274 t5/t8/t23,
+  855 t1/t9/t35, 1080 t4/t10; others keeper; 3 ambiguous tracks dropped) → 72 tracks
+  (54 P / 8 R / 10 GK), 2,915 cached crops (out/_team_cache).
+- Tried (leave-one-window-out, track-level = mean of per-crop probs):
+  1) tiny CNN from scratch (scripts/train_role_classifier.py, 3 conv + GAP, augment
+     flip/crop/brightness/sat; after adding missing model.eval() in predict — BN bug made
+     it predict "player" everywhere): **69/72 = 0.958** (P 54/54, R 7/8, GK 8/10).
+  2) SigLIP-base frozen features + logistic regression (scripts/role_siglip_probe.py):
+     **69/72 = 0.958** — identical misses.
+  Colour-rule baseline on same tracks: **70/72 = 0.972** (R 7/8, GK 10/10). Both learned
+  models miss the same ambiguous tracks (855 t1 mixed track; 855 t31/t39 cyan keeper,
+  6–10 crops). → **rule + structure stay; classifier NOT wired** (no measured gain).
+- Would unblock a win: more labelled referee/keeper tracks from diverse kit colours and
+  lighting (non-yellow referees are the real prize — hue rule cannot see them by design).
+  Scripts kept for that; validation-only model at out/_role_cnn_validation_only.pt.
 - `--stabilize` now safe with goal detection (still opt-in; app default/auto next).
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
