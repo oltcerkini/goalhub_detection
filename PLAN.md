@@ -293,20 +293,17 @@ pitch on your frame — if they sit on the painted lines, it's good. No action f
 
 ## The few things I actually need from you (only when listed)
 
-1. **Small label batches (~15–20 frames) — when we reach Route A (next).** The
-   trajectory goal call (Route C) is built; the label pass is the support route that
-   hardens the far-ball *detector*. When I ask, it'll be targeted frames (goal-mouth
-   crowd + the hard negatives: keeper feet, white shorts, ad-board text), small
-   batches — I prep the crops, you approve/reject.
+1. ~~Small label batch for Route A~~ — **closed negative** (fine-tune degraded;
+   baseline kept). No batch needed.
 
-2. **A product/business call: SoccerNet-Tracking (Route D).** Its real human ball
-   labels (~215k) would help pretrain the far-ball detector, but access is behind a
-   Hugging Face **NDA** and the commercial-use terms live inside that NDA, and it's
-   1080p broadcast (not fisheye). If you're OK accepting the NDA for a product, I'll
-   integrate it; otherwise we skip it and rely on your own fisheye labels (Route A).
+2. ~~SoccerNet-Tracking (Route D) NDA call~~ — **DECIDED 2026-12-16 (user):**
+   the product must be **free for commercial use without problems** → do NOT accept
+   the NDA, no money, no restricted terms. "Fine line" = only use data/tools whose
+   licence clearly allows commercial use (e.g. CC-BY) and look for permissive
+   alternatives; skip anything gated/non-commercial. (The already-pulled public
+   SN-Tracking-2023 mirror is not used for the product unless its licence checks out.)
 
-That's the whole list. If you have none of these handy, it's fine — steps 1–2 need
-nothing from you.
+That's the whole list — nothing is needed from you right now.
 
 ## Known limits (so nothing surprises you)
 
