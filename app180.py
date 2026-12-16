@@ -132,6 +132,21 @@ async def calibrate(data: dict):
     if not video_id or not isinstance(trace, dict) or not trace.get("lines"):
         raise HTTPException(400, "Need video_id and a trace with lines")
     trace_path = CALIB_DIR / f"{video_id}_trace.json"
+    # ease tracing: snap the hand-drawn curves onto the painted white lines
+    # (a rough trace is enough; goal-frame labels are left untouched)
+    snap_info = None
+    try:
+        (CALIB_DIR / f"{video_id}_trace_raw.json").write_text(json.dumps(trace))
+        sys.path.insert(0, str(BASE_DIR / "calib"))
+        from auto_snap import snap_trace                        # noqa: PLC0415
+        img_p = UPLOAD_DIR / f"{video_id}_frame.jpg"
+        img = cv2.imread(str(img_p)) if img_p.exists() else None
+        if img is not None:
+            trace_g = snap_trace(trace, img)
+            snap_info = trace_g.get("snapped")
+            trace = trace_g
+    except Exception as e:                                      # noqa: BLE001
+        snap_info = {"error": str(e)}
     trace_path.write_text(json.dumps(trace))
     cal_path = CALIB_DIR / f"{video_id}.json"
 
@@ -156,7 +171,7 @@ async def calibrate(data: dict):
         pass
     return {"status": "ok", "quality": cfg.get("quality", {}),
             "calibration_path": str(cal_path), "overlay_url": overlay_url,
-            "model_curves": model_curves}
+            "model_curves": model_curves, "snap": snap_info}
 
 
 def _auto_stabilize(video_path, meta_j, cal, cal_v2, start, frames, opt="auto"):

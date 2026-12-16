@@ -236,6 +236,27 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
 - Checked on the 300f @1274 run (`out/_stats_unify*`): team split ok 14 vs 13, possession
   88 vs 13 (one team attacking this window), heatmap montage overall + TEAM 0 + TEAM 1
   renders. Call site passes `cal`.
+
+**12-16 late — CALIBRATION EASIER: auto-snap trace onto painted lines (validated):**
+- New `calib/auto_snap.py`: white-paint score map (grass pitch mask via largest
+  grass-filled region — sky/clouds excluded; bright-vs-local-grass + desaturated, median
+  background) → each traced point of the ground curves (touchlines, goal lines, halfway,
+  penalty boxes, centre circle — NOT the 3D goal-frame labels) is moved along its curve
+  normal ±12 px onto the nearest paint cluster; robust rolling-median of offsets (rejects
+  player-white outliers); misses fall back to smoothed offset/0. A rough trace is enough.
+- Wired into `app180` `/api/calibrate`: snaps the incoming trace with the uploaded frame
+  (`<vid>_frame.jpg`) before solving; keeps the raw trace as `<vid>_trace_raw.json`;
+  response gains `snap` stats; overlay now shows snapped points. TestClient end-to-end:
+  200, snap {snapped_lines 7, total_moved 235, mean_abs_px 2.6}, quality valid.
+- Measured on the Barca trace (85 s frame): white-line score at trace points 0.26 → 0.62;
+  projected-pitch coverage within ±3 px of paint: raw-trace solve 0.151 (strict 0.043) →
+  snapped-trace solve **0.190 (strict 0.081)** ≈ production anchor calibration
+  0.186 (0.082) — the snapped solve kept the 241-pt touchline_near curve the raw solve
+  had to drop as mistraced. Downstream: goal window 300f @1274 with the snapped
+  calibration → **GOAL left t=1284.3533 trusted** (occluded-at-mouth, box verified) —
+  identical to the production-calibration baseline.
+- Next for calibration: auto-trace from the paint (propose curves with zero clicks), retest
+  snap on other clips (night / fisheye), UI hint "rough is enough".
 - `--stabilize` now safe with goal detection (still opt-in; app default/auto next).
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
