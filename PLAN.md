@@ -20,7 +20,9 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 **RESUME HERE (say "continue"):** updated **2026-12-16**. Ball + goal + teams + off-pitch
 all working (details below). **12-16:** zoom-first was validated → **no gain, stays
 env-gated OFF** (see the 12-16 block below); follow-cam pitch aim fixed for narrow vspan;
-SigLIP team classifier tried → negative, colour stays. Ball+goal pipeline unchanged.
+SigLIP team classifier tried → negative, colour stays; **team assignment upgraded:
+0.640→0.893 on 75 labelled tracks** (hue Other rule + contrast feature, wired);
+NEXT = camera stabilization research/prototype (user request). Ball+goal pipeline unchanged.
 **12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
 the **calibration decouple** (overlay drawn from the refit, detection keeps original).
@@ -103,6 +105,29 @@ in `spherical_projection.py`), env-gated `VR180_ZOOMVIEW_BALL=1` (default OFF).
 pitch bias on narrow-vspan content. Team accuracy: tried SigLIP-base embeddings + KMeans(2)
 on torso crops (`scripts/exp_team_siglip.py`, `out/_team_siglip_sheet.jpg`) — clusters mix
 dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMeans stays.
+
+**12-16 — TEAM ASSIGNMENT UPGRADED (measured, wired into `TeamClassifier`):**
+- Built a hand-labelled validation set: 75 tracks over 3 Barca windows
+  (`annotation_teams/*_labels.json`, sheets + `scripts/team_sheets.py`), eval harness
+  `scripts/team_eval.py` (crops cached in `out/_team_cache`). Old classifier: **0.640**
+  agreement (teams 46/54, referee/GK "Other" only **2/22** — refs yellow/keeper red-cyan-lime
+  were forced into a team).
+- New `TeamClassifier`: (1) "Other" by chromatic hue rule on the track's median kit colour
+  (`is_other_kit`: ref yellow h 14-42 s≥55 v≥75; GK cyan h 82-102 s≥75; GK red h≤12/≥165
+  s≥65 or dark-red h 13-22 s≥120 v<80); (2) remaining tracks KMeans(2) on
+  [median mean-BGR, luminance contrast p85/p15 ×50] (dark kit with big white numbers was
+  being averaged into grey/white); hue/contrast computed on raw (un-gamma'd) pixels;
+  deterministic 200-pixel subsample (was unseeded random → labels flickered between runs).
+  **New: 0.893 agreement (67/75)** — teams 48/54, Other 19/22 (per window 26/27, 25/27,
+  16/21). Rejected on measurement: SigLIP embeddings (above), HSV histogram, Lab, multi-region,
+  luminance percentiles (worse).
+- Verified in real pipeline render (60f @855: white→blue, dark→red, refs→yellow Other;
+  short late tracks stay Unknown until ≥2 sampled frames / next re-cluster).
+- Still noisy: very small far players; tracks seen in 1 frame get no label ("Unknown").
+  PASC track JSON has no trace ROI → not usable for validation (junk crops).
+- **Queued (user asked): camera stabilization** — per-frame global motion (yaw/pitch/roll
+  from feature tracking) → re-project to a stable reference frame so a once-traced
+  calibration stays valid on shaky clips; research + prototype next.
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay

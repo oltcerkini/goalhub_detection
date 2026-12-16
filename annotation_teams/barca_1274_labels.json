@@ -1,0 +1,10 @@
+{
+ "clip": "barca_1274",
+ "track": "out/_demo_goal_track.json",
+ "team_desc": {"A": "white kit, blue numbers", "B": "dark navy kit, white accents", "O": "referee yellow / GK green-red"},
+ "labels": {
+  "A": [10, 28, 9, 11, 19, 25, 18, 20, 3, 6, 7],
+  "B": [2, 35, 12, 27, 33, 1, 4],
+  "O": [23, 5, 8, 13, 43, 32, 44, 46, 31]
+ }
+}
