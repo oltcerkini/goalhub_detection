@@ -22,7 +22,6 @@ import cv2
 import numpy as np
 
 DEFAULT_PITCH = {"length": 105.0, "width": 68.0}
-GRASS_HUE = (35, 90)      # OpenCV H (0..179) range we treat as grass/jersey-noise
 
 
 def _pitch_dims(cal):
@@ -82,71 +81,55 @@ def heatmap_over(pitch, ppm, positions, L, Wm, sigma=9, cmap=cv2.COLORMAP_JET):
 
 
 # --------------------------------------------------------------------------- #
-# team split by jersey colour
+# team split by jersey colour (shared TeamClassifier + structural roles)
 # --------------------------------------------------------------------------- #
-def _torso_feature(content, bbox):
-    x1, y1, x2, y2 = [int(v) for v in bbox]
-    h = y2 - y1
-    if h < 6 or x2 - x1 < 3:
-        return None
-    ty1, ty2 = y1 + int(0.15 * h), y1 + int(0.55 * h)
-    crop = content[max(0, ty1):ty2, max(0, x1):x2]
-    if crop.size == 0:
-        return None
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
-    hh, ss, vv = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    grass = (hh >= GRASS_HUE[0]) & (hh <= GRASS_HUE[1]) & (ss > 50)
-    keep = (~grass) & (vv > 35)
-    if keep.sum() < 20:
-        keep = vv > 35
-    if keep.sum() < 10:
-        return None
-    a = float(lab[..., 1][keep].mean()); b = float(lab[..., 2][keep].mean())
-    return (a, b)
-
-
-def split_teams(track, video):
-    """Per-track median jersey colour (Lab a,b) -> KMeans(2). Returns id->team."""
+def split_teams(track, video, cal=None):
+    """Team split for the analytics — reuses the pipeline's TeamClassifier
+    (hue rule -> Other for referees/keepers, contrast feature for the teams,
+    deterministic) and TeamStructure roles (keepers/assistant refs excluded by
+    pitch position when calibrated). Returns ({tid: 0|1}, status string)."""
+    from team_classifier import TeamClassifier
+    from team_structure import TeamStructure
+    from equirect import normalize_frame
     cap = cv2.VideoCapture(video)
     if not cap.isOpened():
         return {}, "video open failed"
     W, H = track["image_size"]
-    feats = defaultdict(list)
-    frames = track["frames"]
-    for i, fr in enumerate(frames):
-        if i % 8:                       # sample every 8th tracked frame
+    tc = TeamClassifier()
+    for i, fr in enumerate(track["frames"]):
+        fidx = int(fr.get("frame", i))
+        if fidx % tc.sample_every:
             continue
         cap.set(cv2.CAP_PROP_POS_MSEC, fr["t"] * 1000.0)
         ok, raw = cap.read()
         if not ok:
             continue
-        from equirect import normalize_frame
         content, _ = normalize_frame(raw)
         if content.shape[1] != W or content.shape[0] != H:
             content = cv2.resize(content, (W, H), interpolation=cv2.INTER_AREA)
         for p in fr.get("players") or []:
-            f = _torso_feature(content, p["bbox"])
-            if f is not None:
-                feats[p["id"]].append(f)
+            tc.sample(content, p["id"], p["bbox"], fidx)
     cap.release()
-    med = {tid: np.median(np.array(v), axis=0) for tid, v in feats.items() if len(v) >= 2}
-    if len(med) < 2:
-        return {}, "not enough player colour samples"
-    ids = list(med)
-    X = np.array([med[i] for i in ids], float)
+    tc.cluster()
+    labels = tc.all_labels
+    roles = set()
     try:
-        from sklearn.cluster import KMeans
-        km = KMeans(n_clusters=2, n_init=10, random_state=0).fit(X)
-        lab = km.labels_
-    except Exception as e:              # noqa: BLE001
-        # fallback: split by first PCA axis
-        m = X - X.mean(0)
-        _, _, vt = np.linalg.svd(m, full_matrices=False)
-        lab = (m @ vt[0] > 0).astype(int)
-        if not np.any(lab):
-            return {}, f"team split failed ({e})"
-    teams = {ids[i]: int(lab[i]) for i in range(len(ids))}
+        ts = TeamStructure((cal or {}).get("pitch"))
+        for fr in track["frames"]:
+            for p in fr.get("players") or []:
+                if p.get("pitch_m"):
+                    ts.observe(p["id"], p["pitch_m"][0], p["pitch_m"][1])
+        roles = set(ts.roles().keys())
+    except Exception:                    # noqa: BLE001
+        roles = set()
+    teams = {}
+    for tid, lab in labels.items():
+        if tid in roles:                 # goalkeeper / referee by pitch position
+            continue
+        if lab == "Team A":
+            teams[tid] = 0
+        elif lab == "Team B":
+            teams[tid] = 1
     c0 = sum(1 for v in teams.values() if v == 0)
     c1 = len(teams) - c0
     bal = min(c0, c1) / max(c0, c1, 1)
@@ -197,6 +180,8 @@ def possession(track, teams):
         for p in fr.get("players") or []:
             if not p.get("pitch_m"):
                 continue
+            if teams and p["id"] not in teams:
+                continue                 # referees / keepers / unknown aren't "in possession"
             d = (p["pitch_m"][0] - bx) ** 2 + (p["pitch_m"][1] - bz) ** 2
             if d < bd:
                 bd, best = d, p["id"]
@@ -234,7 +219,7 @@ def main():
     dist, jumps = distance_covered(track)
     teams, tstat = ({}, "skipped")
     if a.video:
-        teams, tstat = split_teams(track, a.video)
+        teams, tstat = split_teams(track, a.video, cal)
     reliable = tstat.startswith("ok")
     if not reliable:
         teams = {}                      # don't report team-based stats if unreliable

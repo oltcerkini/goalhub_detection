@@ -225,6 +225,17 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
 - Would unblock a win: more labelled referee/keeper tracks from diverse kit colours and
   lighting (non-yellow referees are the real prize — hue rule cannot see them by design).
   Scripts kept for that; validation-only model at out/_role_cnn_validation_only.pt.
+
+**12-16 evening — stats180 team split unified with the pipeline classifier:**
+- `stats180.split_teams` now reuses `TeamClassifier` (hue Other + contrast, deterministic)
+  and `TeamStructure` roles (keepers/assistant refs excluded by pitch position) instead of
+  its own older Lab a,b KMeans (`_torso_feature`/`GRASS_HUE` removed). `possession()`
+  now only considers players that have a team label — a real bug: the nearest "player"
+  to the ball on 38/101 frames was the assistant referee, which the old split had forced
+  into a team.
+- Checked on the 300f @1274 run (`out/_stats_unify*`): team split ok 14 vs 13, possession
+  88 vs 13 (one team attacking this window), heatmap montage overall + TEAM 0 + TEAM 1
+  renders. Call site passes `cal`.
 - `--stabilize` now safe with goal detection (still opt-in; app default/auto next).
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
