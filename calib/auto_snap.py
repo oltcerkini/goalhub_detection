@@ -21,17 +21,23 @@ SNAP_LABELS = {"touchline_near", "touchline_far", "goal_line_left",
 
 
 def _pitch_mask(img_bgr):
-    """Interior of the grass pitch (fills lines/players/holes), sky excluded."""
-    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
-    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    grass = ((h >= 30) & (h <= 95) & (s > 110) & (v > 18) & (v < 150)
-             ).astype(np.uint8) * 255
+    """Interior of the turf pitch (fills lines/players/holes), sky excluded.
+
+    Turf rule is colour-dominance based so it survives night floodlights and
+    dry/yellow grass: G >= B+8 and R >= B+2 (white paint and bright low-sat sky
+    fail it), then morphological close + largest region + hole fill."""
+    b, g, r = [img_bgr[..., i].astype(np.int16) for i in range(3)]
+    v = img_bgr.max(axis=2).astype(np.float32)
+    s = 255.0 * (img_bgr.max(axis=2).astype(np.float32)
+                 - img_bgr.min(axis=2).astype(np.float32)) / np.maximum(1.0, v)
+    turf = ((g >= b + 8) & (r >= b + 2) & (v > 8)
+            & ~((v > 170) & (s < 60))).astype(np.uint8) * 255
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (45, 45))
-    closed = cv2.morphologyEx(grass, cv2.MORPH_CLOSE, k)
+    closed = cv2.morphologyEx(turf, cv2.MORPH_CLOSE, k)
     # keep the largest connected region, then fill its holes
     n, lab, stats, _ = cv2.connectedComponentsWithStats(closed, 8)
     if n < 2:
-        return np.zeros(grass.shape, np.uint8)
+        return np.zeros(turf.shape, np.uint8)
     big = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     region = (lab == big).astype(np.uint8) * 255
     # hole fill: flood from border on the inverted image
@@ -48,8 +54,8 @@ def white_line_score(img_bgr, pitch_mask=None):
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
     s, v = hsv[..., 1], hsv[..., 2]
     loc = cv2.medianBlur(hsv[..., 2].astype(np.uint8), 31).astype(np.float32)
-    rel = np.clip((v - loc - 12.0) / 45.0, 0.0, 1.0)          # brighter than grass
-    desat = np.clip((120.0 - s) / 85.0, 0.0, 1.0)             # white, not green
+    rel = np.clip((v - loc - 10.0) / 40.0, 0.0, 1.0)          # brighter than grass
+    desat = np.clip((140.0 - s) / 90.0, 0.0, 1.0)             # white, not turf
     w = rel * desat
     if pitch_mask is not None:
         w = w * (cv2.dilate(pitch_mask, np.ones((9, 9), np.uint8)) > 0)

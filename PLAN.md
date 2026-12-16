@@ -17,12 +17,41 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 
 ## Current step
 
-**RESUME HERE (say "continue"):** updated **2026-12-16**. Ball + goal + teams + off-pitch
-all working (details below). **12-16:** zoom-first was validated → **no gain, stays
-env-gated OFF** (see the 12-16 block below); follow-cam pitch aim fixed for narrow vspan;
-SigLIP team classifier tried → negative, colour stays; **team assignment upgraded:
-0.640→0.893 on 75 labelled tracks** (hue Other rule + contrast feature, wired);
-NEXT = camera stabilization research/prototype (user request). Ball+goal pipeline unchanged.
+**RESUME HERE (say "continue"):** updated **2026-12-16 (end of day)**. Ball + goal + teams
++ off-pitch all working. Everything done 12-16, in order:
+1. Zoom-first ball: validated → **no gain, stays env-gated OFF**.
+2. Follow-cam pitch aim now vspan-aware.
+3. **Team classifier upgraded**: 0.640→0.893 on 75 labelled tracks (annotation_teams/,
+   scripts/team_eval.py) — hue rule for refs/GKs "Other" + luminance-contrast feature.
+4. **Structural priors** (user idea): team_structure.py — GK by penalty box, assistant
+   refs by touchline, ≤10 outfield/team/frame (players ≤22+GK); json has team_labels/
+   team_roles.
+5. **Stabilization** (`stabilize180.py`, opt-in `--stabilize`): visual gyro + remap;
+   synthetic-shake test PASS; **lock-on under stabilization FIXED** (beam `_chains`,
+   raw-space goal subsystem + mapped trail) → baseline AND `--stabilize` confirm GOAL
+   left t=1284.3533; PASC 0 fakes. **App integration**: `/api/process` `stabilize` option
+   default "auto" (measure_shake probe → --stabilize only when shaky; true/false force);
+   results expose `stabilized`/`stabilize_auto`; UI shows it. (Corrected earlier artifact:
+   "Sports shake" was per-frame fisheye-shift jump; library clips are steady.)
+6. **Role classifier (player/referee/keeper) trained → NEGATIVE** (CNN 0.958 & SigLIP
+   probe 0.958 vs hue rule 0.972) → rules stay, scripts kept.
+7. **stats180 team split unified** with TeamClassifier+TeamStructure; fixed possession
+   bug (assistant referee was "nearest to ball" on 38/101 frames).
+8. **Calibration easier — auto-snap** (`calib/auto_snap.py`, wired in `/api/calibrate`):
+   rough trace curves are snapped onto the painted white lines before solving (goal-frame
+   labels untouched; raw trace kept as `_trace_raw.json`). Measured: trace paint score
+   0.26→0.62; projected-pitch paint coverage 0.151→0.190 (≈ anchor 0.186; with the updated
+   mask: raw 0.188 → snapped 0.253); **goal window 300f with snapped calib still confirms
+   GOAL left t=1284.3533 trusted**. Turf mask generalized (colour-dominance rule) —
+   verified on sports-night, DD-WOLVES-night, PASC-day and Barca frames (pitch mask
+   fractions 0.52–0.64).
+   **IN PROGRESS when pc was closed:** sloppy-trace robustness test —
+   `scripts/_snap_robust.py` (jittered trace ±4–8 px, solve with/without snap;
+   added `trace_on_paint` metric but the run was interrupted). Run it first:
+   `python scripts/_snap_robust.py`; then (re)validate goal with the newly snapped
+   calibration if points changed (new mask moved clean-snapped coverage 0.190→0.253);
+   commit. Next calibration ideas: auto-propose curves (zero-click), snap UI hint.
+
 **12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
 the **calibration decouple** (overlay drawn from the refit, detection keeps original).
@@ -255,8 +284,18 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
   had to drop as mistraced. Downstream: goal window 300f @1274 with the snapped
   calibration → **GOAL left t=1284.3533 trusted** (occluded-at-mouth, box verified) —
   identical to the production-calibration baseline.
-- Next for calibration: auto-trace from the paint (propose curves with zero clicks), retest
-  snap on other clips (night / fisheye), UI hint "rough is enough".
+- **Updated (end of day):** turf rule generalized to colour dominance (G ≥ B+8, R ≥ B+2,
+  bright-desat sky excluded) — paint map verified on sports-night, DD-WOLVES-night,
+  PASC-day and Barca frames (pitch-mask fractions 0.52–0.64; white-line maps visible).
+  With the new mask on the Barca trace: raw solve paint coverage 0.188 → snapped 0.253
+  (snap moved 251 pts, mean 2.81 px). **Robustness test in progress:** `scripts/_snap_robust.py`
+  (jittered traces σ4/drift3 and σ8/drift5; solve raw vs snapped; `trace_on_paint` metric
+  added, run interrupted at close). Early partial numbers: clean 0.188→0.253; noisy-4
+  0.259→0.247; noisy-8 0.263→0.220 (coverage metric doesn't cleanly separate — all solve
+  valid=True; on-paint trace-point fraction pending).
+- Next for calibration: run `_snap_robust.py` → interpret; re-validate goal window with
+  the re-snapped calibration if trace points changed; auto-propose curves (zero-click);
+  snap UI hint "rough is enough".
 - `--stabilize` now safe with goal detection (still opt-in; app default/auto next).
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
