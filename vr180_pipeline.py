@@ -46,13 +46,15 @@ from goal_detect import (detect_goal_entries, goal_mouth_polygon,      # noqa: E
                          pitch3d_to_equirect)
 from goal_anchor import GoalAnchor                          # noqa: E402
 from team_classifier import TeamClassifier                  # noqa: E402
+from team_structure import TeamStructure, frame_labels      # noqa: E402
 from spherical_projection import (equirect_to_perspective,       # noqa: E402
                                   perspective_px_to_equirect)
 
 # Player box colours (BGR): red = Team A, blue = Team B, yellow = Other
-# (referee/keeper/staff), grey = unknown/unclassified.
+# (referee/keeper/staff), orange = goalkeeper, grey = unknown/unclassified.
 TEAM_BGR = {"Team A": (60, 60, 255), "Team B": (255, 110, 40),
-            "Other": (0, 220, 255), "Unknown": (185, 185, 185)}
+            "Other": (0, 220, 255), "Unknown": (185, 185, 185),
+            "GK": (0, 165, 255), "Referee": (0, 220, 255)}
 from virtual_camera import compute_camera_pose              # noqa: E402
 from stabilize180 import Stabilizer180                      # noqa: E402
 
@@ -405,6 +407,10 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     # per-team box colouring: sample jersey colours, cluster into 2 teams once,
     # then freeze (teams are constant for a match) — avoids colour flicker.
     team_clf = TeamClassifier() if (render is not None or follow is not None) else None
+    # structural priors (pitch metres): goalkeepers by penalty-box occupancy,
+    # assistant referees by touchline occupancy, <=10 outfield per team per frame
+    team_struct = (TeamStructure((cal or {}).get("pitch"))
+                   if (cal and cal.get("quality", {}).get("valid", False)) else None)
     last_cluster_fidx = -(10 ** 9)
     writer = None
     fwriter = None
@@ -670,6 +676,10 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         if abs(_x) > pitch_half[0] + 1.0 or abs(_z) > pitch_half[1] + 1.0:
                             continue
                     tracks.append(rec)
+        if team_struct is not None:
+            for p in tracks:
+                if p.get("pitch_m"):
+                    team_struct.observe(p["id"], p["pitch_m"][0], p["pitch_m"][1])
 
         # ball: low-confidence full-frame candidates -> temporal trail tracker
         ball_rec = None
@@ -845,9 +855,12 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         and fidx - last_cluster_fidx >= 96):
                     team_clf.cluster()          # re-cluster periodically (stable)
                     last_cluster_fidx = fidx
+            _roles = team_struct.roles() if team_struct is not None else {}
+            _flabels = (frame_labels(tracks, team_clf.get_team, _roles)
+                        if team_clf is not None else {})
             for p in tracks:
                 x1, y1, x2, y2 = [int(v) for v in p["bbox"]]
-                team = team_clf.get_team(p["id"]) if team_clf is not None else "Unknown"
+                team = _flabels.get(p["id"], "Unknown")
                 col = TEAM_BGR.get(team, TEAM_BGR["Unknown"])
                 cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2)
                 tag = f'#{p["id"]} {team}' if team != "Unknown" else f'#{p["id"]}'
@@ -1040,6 +1053,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         "ball_lockon_trail": lock_trail,
         "stabilize": ({"anchor_s": stab_anchor_s, "frames_ok": stab_ok,
                        "frames_fail": stab_fail} if stabilize else None),
+        "team_labels": (team_clf.all_labels if team_clf is not None else None),
+        "team_roles": ({str(k): list(v) for k, v in team_struct.roles().items()}
+                       if team_struct is not None else None),
     }
     if verbose:
         print(f"done: {len(frames)} frames in {time.time()-t0:.0f}s; "

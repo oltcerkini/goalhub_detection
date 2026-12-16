@@ -129,6 +129,22 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
   from feature tracking) → re-project to a stable reference frame so a once-traced
   calibration stays valid on shaky clips; research + prototype next.
 
+**12-16 — STRUCTURAL PRIORS (user idea): ≤22 players on pitch, 11 per team, GK each, refs:**
+- New `team_structure.py` (`TeamStructure`, `frame_labels`): from calibrated pitch
+  positions per track — goalkeepers by penalty-box occupancy (≥50% of frames inside a
+  box, goal side −x/+x), assistant referees by touchline occupancy (|z| ≥ width/2−1.5);
+  main referee still by the colour hue rule ("Other"). Per frame: positional roles win
+  over colour → boxes draw "GK" (orange) / "Referee" (yellow); outfield capped at 10 per
+  team per frame (best-conf kept, excess → Unknown) so players drawn ≤ 22 + GK.
+- Validated: 6/6 expected roles on the 2 labelled windows (GKs t13/t43 & t15/t36,
+  assistants t5/t35), no false roles; `test_team_structure.py` passes; 150-frame pipeline
+  run @1274 (`out/_struct_check.mp4`): Team A mean 9.5 max 10, Team B 9.2 max 10, GK 2,
+  total players max exactly 22. Pipeline json now carries `team_labels` + `team_roles`.
+- Open: GK→team attribution (keeper kits differ; side known but not which colour team
+  defends that goal reliably) — GK is its own label; referee role classifier via training
+  is the next step if the hue rule leaves gaps; stats180 still has its own older
+  `split_teams` (Lab a,b) — unify with TeamClassifier + structure for possession.
+
 **12-16 — CAMERA STABILIZATION PROTOTYPE (opt-in `--stabilize`, measured):**
 - New `stabilize180.py` ("visual gyro"): per-frame 3-DoF rotation (yaw/pitch/roll) between
   consecutive equirect frames — good-features + subpixel Lucas-Kanade (forward-backward
