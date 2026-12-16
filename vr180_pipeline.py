@@ -54,6 +54,7 @@ from spherical_projection import (equirect_to_perspective,       # noqa: E402
 TEAM_BGR = {"Team A": (60, 60, 255), "Team B": (255, 110, 40),
             "Other": (0, 220, 255), "Unknown": (185, 185, 185)}
 from virtual_camera import compute_camera_pose              # noqa: E402
+from stabilize180 import Stabilizer180                      # noqa: E402
 
 MODE = "equirect"
 TRACK_VERSION = 1
@@ -288,7 +289,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         track_min_hits=TRACK_MIN_HITS, vspan=None, enhance=ENHANCE, verbose=True,
         goals=False, ball_zoom=True, ball_blob=False, overlay_calibration=None,
         player_weights=None, player_conf=None,
-        follow_fov=50.0, follow_w=1920, follow_h=1080, follow_clean=True):
+        follow_fov=50.0, follow_w=1920, follow_h=1080, follow_clean=True,
+        stabilize=False, stabilize_anchor=None):
     # region: pin the content crop [x,y,w,h]. The auto-detector can drift a few px
     # between frames; when the calibration trace was drawn on one frame, every
     # frame must be cropped identically or the pose is applied to a shifted space.
@@ -371,6 +373,17 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         fisheye_shift = None
 
     grid = None
+    # optional spherical stabilization (visual gyro): every frame is reprojected
+    # onto the reference orientation so a calibration traced on one frame stays
+    # valid on shaky clips. The anchor defaults to the calibration trace frame.
+    stab = None
+    stab_anchor_s = stabilize_anchor
+    if stabilize and stab_anchor_s is None and cal:
+        import re as _re
+        _m = _re.search(r"frame_(\d+(?:\.\d+)?)s", str(cal.get("source_image", "")))
+        if _m:
+            stab_anchor_s = float(_m.group(1))
+    stab_ok = stab_fail = 0
     frames, ball_trail = [], []
     prev_ball_xy = None        # last emitted ball pos (content px) — guided re-detection
     prev_ball_fidx = -(10 ** 9)
@@ -422,6 +435,33 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             n += 1; continue
         content, meta = normalize_frame(raw, span=span, region=region,
                                          fisheye_shift=fisheye_shift)
+        if stabilize:
+            if stab is None:
+                _h0, _w0 = content.shape[:2]
+                if vspan is None:
+                    vspan = _auto_vspan(_w0, _h0)
+                stab = Stabilizer180(_w0, _h0, span, vspan)
+                anc = content
+                if stab_anchor_s is not None and float(stab_anchor_s) != start_s:
+                    try:
+                        _cap2 = cv2.VideoCapture(video)
+                        _cap2.set(cv2.CAP_PROP_POS_MSEC, float(stab_anchor_s) * 1000.0)
+                        _ok2, _raw2 = _cap2.read()
+                        _cap2.release()
+                        if _ok2:
+                            _anc, _ = normalize_frame(_raw2, span=span,
+                                                      region=list(meta["region"]),
+                                                      fisheye_shift=fisheye_shift)
+                            if _anc.shape[:2] == (content.shape[0], content.shape[1]):
+                                anc = _anc
+                    except Exception:
+                        anc = content
+                stab.anchor(anc)
+            content, _sinfo = stab.update(content)
+            if _sinfo["ok"]:
+                stab_ok += 1
+            else:
+                stab_fail += 1
         proc, enh = _enhance_frame(content, enhance)
         enh_counts[enh] = enh_counts.get(enh, 0) + 1
         if W is None:
@@ -998,6 +1038,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         "goals_enabled": bool(goals), "goal_events": goal_events,
         "goal_candidates": goal_candidates, "goal_anchor": anchor_info,
         "ball_lockon_trail": lock_trail,
+        "stabilize": ({"anchor_s": stab_anchor_s, "frames_ok": stab_ok,
+                       "frames_fail": stab_fail} if stabilize else None),
     }
     if verbose:
         print(f"done: {len(frames)} frames in {time.time()-t0:.0f}s; "
@@ -1056,6 +1098,12 @@ def main():
                     help="horizontal FOV (deg) of the virtual follow camera (smaller=more zoomed)")
     ap.add_argument("--follow-overlay", action="store_true",
                     help="draw player boxes/labels on the follow video (default: clean)")
+    ap.add_argument("--stabilize", action="store_true",
+                    help="spherical camera stabilization (visual gyro) anchored to the "
+                         "reference frame so the calibration stays valid on shaky clips")
+    ap.add_argument("--stabilize-anchor", type=float, default=None,
+                    help="anchor time in seconds (default: the calibration trace frame,"
+                         " else the first processed frame)")
     a = ap.parse_args()
     res = run(a.video, a.calibration, a.span, start_s=a.start, max_frames=a.frames,
               step=a.step, ball=not a.no_ball, region=a.region, render=a.render,
@@ -1066,7 +1114,8 @@ def main():
               ball_zoom=not a.no_ball_zoom, ball_blob=a.ball_blob,
               overlay_calibration=a.overlay_calibration,
               player_weights=a.player_model, player_conf=a.player_conf,
-              follow_fov=a.follow_fov, follow_clean=not a.follow_overlay)
+              follow_fov=a.follow_fov, follow_clean=not a.follow_overlay,
+              stabilize=a.stabilize, stabilize_anchor=a.stabilize_anchor)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(res, indent=1))
     print(f"wrote {a.out}")

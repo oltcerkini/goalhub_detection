@@ -129,6 +129,35 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
   from feature tracking) → re-project to a stable reference frame so a once-traced
   calibration stays valid on shaky clips; research + prototype next.
 
+**12-16 — CAMERA STABILIZATION PROTOTYPE (opt-in `--stabilize`, measured):**
+- New `stabilize180.py` ("visual gyro"): per-frame 3-DoF rotation (yaw/pitch/roll) between
+  consecutive equirect frames — good-features + subpixel Lucas-Kanade (forward-backward
+  checked) → RANSAC Procrustes on unit rays (coarse 0.20°, then 3 rounds re-fit on the
+  0.05° tight cluster so moving players can't bias it) → spherical remap onto the reference
+  orientation (anchor = calibration trace frame `source_image` frame_85s.jpg, else
+  `--stabilize-anchor`, else first frame). `test_stabilize180.py`: synthetic rotation
+  recovery 0.000–0.003° (warp round-trip diff 9–17 → 0.6).
+- Bugs found+fixed on the way: half-pixel offset in the warp output grid; ORB integer
+  keypoints (±0.5 px) biased slow drift → LK; loose 0.35° RANSAC tolerance let players
+  into the fit (0.2 px/frame fake yaw drift on a static clip) → tight refinement;
+  feature mask excludes saturated glare (floodlights), crushed blacks, side borders.
+- Shake scan (`scripts/scan_shake.py`, 45-frame windows every 60 s, all 9 clips): most
+  clips are steady; real shake found on **Sports Football Viewpt Nano** (night; pitch bob
+  ±1.9° in 3 s) and mild yaw jitter on **DD WOLVES**. (PASC "shake" flags were an artifact:
+  `normalize_frame` re-estimates the fisheye vertical shift per frame when none is passed
+  → ±20° toggling; scripts now pass `dual_fisheye.clip_pitch_shift`, as the pipeline does.)
+- Independent drift check (`scripts/measure_stab.py`: median LK displacement of static
+  features vs frame 0, no rotation model): Sports **25.6 px (1.92°) → 3.1 px (0.23°)**;
+  Barca 2970 s slow drift 2.3 → 1.0 px; static DD WOLVES 0.5 → 1.0 px (no degradation);
+  static PASC U12 stays static. Pipeline end-to-end on Sports clip 40 f: 40/40 ok.
+- Wired `vr180_pipeline.py`: `--stabilize` (default OFF), `--stabilize-anchor` (s);
+  content stabilized before enhance/detection/render; json gains `"stabilize"` stats.
+- **CAVEAT:** on the Barca goal window `--stabilize` changed the goal lock-on outcome
+  (acquisition failed → 0 goal events, vs confirmed t=1284.35 without) although the ball
+  is still scanned at the same confidences 0.86–0.89 — it's a brittle-chain interaction.
+  So `--stabilize` stays **opt-in for shaky clips**, not default; goal+stabilized lock-on
+  hardening is the open follow-up.
+
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
 is drawn from the refit (`--overlay-calibration` or auto sibling `<cal>_refit.json`) while
