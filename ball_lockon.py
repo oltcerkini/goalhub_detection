@@ -85,7 +85,8 @@ class BallLockOn:
 
     def __init__(self, model, W, H, pitch_poly=None, win=300, up=3.0, imgsz=1024,
                  track_gate=110.0, vel_alpha=0.6, max_missed=36,
-                 scan_conf=0.12, track_conf=0.22, candidate_filter=None):
+                 scan_conf=0.12, track_conf=0.22, candidate_filter=None,
+                 resid_max=0.0):
         self.model = model
         self.W, self.H = int(W), int(H)
         self.poly = np.asarray(pitch_poly, np.int32) if pitch_poly is not None else None
@@ -98,6 +99,10 @@ class BallLockOn:
         self.max_missed = int(max_missed)
         self.scan_conf = float(scan_conf)
         self.track_conf = float(track_conf)
+        # 0 disables; else a candidate farther than this from the prediction is
+        # rejected (treated as a missed frame) so a nearby look-alike can't
+        # capture the track
+        self.resid_max = float(resid_max)
         self.pos = None
         self.vel = np.zeros(2)
         self.tlast = None
@@ -138,31 +143,53 @@ class BallLockOn:
         return [z for z in c if np.hypot(z["x"] - pred[0], z["y"] - pred[1]) <= self.track_gate]
 
     # ---- acquisition ----------------------------------------------------- #
-    def _chains(self, scans, times, gate=160.0, min_len=4):
-        """Greedy velocity-predicted chains over the scans (all start points)."""
+    def _chains(self, scans, times, gate=160.0, min_len=4, max_skip=2,
+                conf_rel=0.5, beam=4):
+        """Beam-searched velocity-predicted chains over the scans (all starts).
+
+        At each scan a state either extends to a candidate within `gate` whose
+        confidence is at least `conf_rel` x the chain's mean, or skips the scan
+        (up to `max_skip` in a row) — warped/stabilized frames can drop a faint
+        ball detection, and a nearby look-alike must not capture the chain.
+        Beam keeps the best few states per start; scoring is left to acquire()."""
         out = []
-        for k0 in range(len(scans)):
+        n = len(scans)
+        for k0 in range(n):
             for si in range(len(scans[k0])):
-                pts = [scans[k0][si]]
-                ks = [k0]
-                for k in range(k0 + 1, len(scans)):
-                    if len(pts) == 1:
-                        dd = np.hypot(scans[k][:, 0] - pts[-1][0],
-                                      scans[k][:, 1] - pts[-1][1])
-                        j = int(np.argmin(dd))
-                    else:
-                        v = (pts[-1][:2] - pts[-2][:2]) / (times[ks[-1]] - times[ks[-2]])
-                        pred = pts[-1][:2] + v * (times[k] - times[ks[-1]])
-                        dd = np.hypot(scans[k][:, 0] - pred[0], scans[k][:, 1] - pred[1])
-                        j = int(np.argmin(dd))
-                    if dd[j] > gate:
+                states = [([scans[k0][si]], [k0], 0)]
+                for k in range(k0 + 1, n):
+                    sk = scans[k]
+                    nxt = []
+                    for pts, ks, skips in states:
+                        dt = times[k] - times[ks[-1]]
+                        if len(sk):
+                            if len(pts) == 1:
+                                dd = np.hypot(sk[:, 0] - pts[-1][0],
+                                              sk[:, 1] - pts[-1][1])
+                            else:
+                                v = ((pts[-1][:2] - pts[-2][:2])
+                                     / (times[ks[-1]] - times[ks[-2]]))
+                                pred = pts[-1][:2] + v * dt
+                                dd = np.hypot(sk[:, 0] - pred[0],
+                                              sk[:, 1] - pred[1])
+                            conf_thr = conf_rel * float(
+                                np.mean([p[2] for p in pts]))
+                            ok = np.flatnonzero((dd <= gate) &
+                                                (sk[:, 2] >= conf_thr))
+                            for j in ok[np.argsort(dd[ok])][:2]:
+                                nxt.append((pts + [sk[j]], ks + [k], 0))
+                        if skips < max_skip:
+                            nxt.append((pts, ks, skips + 1))
+                    nxt.sort(key=lambda s: (-len(s[0]),
+                                            -float(np.mean([p[2] for p in s[0]]))))
+                    states = nxt[:beam]
+                    if not states:
                         break
-                    pts.append(scans[k][j])
-                    ks.append(k)
-                if len(pts) >= min_len:
-                    out.append((np.array([p[:2] for p in pts], float),
-                                np.array([p[2] for p in pts], float),
-                                np.array([times[k] for k in ks], float)))
+                for pts, ks, _sk in states:
+                    if len(pts) >= min_len:
+                        out.append((np.array([p[:2] for p in pts], float),
+                                    np.array([p[2] for p in pts], float),
+                                    np.array([times[k] for k in ks], float)))
         return out
 
     def acquire(self, scan_frames, scan_times, min_speed=8.0, max_speed=500.0,
@@ -218,6 +245,11 @@ class BallLockOn:
         dt = max(1e-3, t - self.tlast) if self.tlast is not None else 1.0 / 24.0
         pred = self.pos + self.vel * min(dt, 0.5)
         cands = self.local(frame, pred)
+        if cands and self.resid_max > 0.0:
+            best = min(cands, key=lambda z: np.hypot(z["x"] - pred[0],
+                                                     z["y"] - pred[1]))
+            if np.hypot(best["x"] - pred[0], best["y"] - pred[1]) > self.resid_max:
+                cands = []
         if cands:
             c = min(cands, key=lambda z: np.hypot(z["x"] - pred[0], z["y"] - pred[1]))
             newpos = np.array([c["x"], c["y"]], float)

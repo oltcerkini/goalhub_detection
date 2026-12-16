@@ -150,13 +150,14 @@ class Stabilizer180:
     """
 
     def __init__(self, W, H, span, vspan, down=2, orb_features=4000,
-                 tol_deg=0.35, max_step_deg=6.0):
+                 tol_deg=0.35, max_step_deg=6.0, interp=cv2.INTER_LINEAR):
         self.W, self.H = int(W), int(H)
         self.span, self.vspan = float(span), float(vspan)
         self.down = int(down)
         self.orb_features = int(orb_features)
         self.tol_deg = float(tol_deg)
         self.max_step_deg = float(max_step_deg)
+        self.interp = interp
         self.R_abs = np.eye(3)
         self.prev_gray = None
         self.n_ok = 0
@@ -211,5 +212,5 @@ class Stabilizer180:
                                    self.span, self.vspan)
         map_x = mx.reshape(self.H, self.W).astype(np.float32)
         map_y = my.reshape(self.H, self.W).astype(np.float32)
-        return cv2.remap(frame_bgr, map_x, map_y, cv2.INTER_LINEAR,
+        return cv2.remap(frame_bgr, map_x, map_y, self.interp,
                          borderMode=cv2.BORDER_REPLICATE)

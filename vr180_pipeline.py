@@ -120,6 +120,23 @@ def _in_player_body(x, y, bbox, top_frac=0.10, bottom_frac=0.22):
     return (y1 + h * top_frac) <= y <= (y2 - h * bottom_frac)
 
 
+def _map_trail_raw_to_stab(trail, stab_R, fps, W, H, span, vspan):
+    """Map a raw-frame pixel trail into the stabilized (trace-aligned) pixel
+    space: lock-on detects on raw frames; players/calibration live stabilized.
+    A raw direction d equals R d_u in the stabilized frame => d_u = R^T d."""
+    from stabilize180 import _dirs_from_pixels, _pixels_from_dirs
+    keys = sorted(stab_R)
+    out = []
+    for (t, x, y, c) in trail:
+        k = min(keys, key=lambda q: abs(q - int(round(t * fps))))
+        d = _dirs_from_pixels(np.array([x], float), np.array([y], float),
+                              W, H, span, vspan)
+        du = d @ stab_R[k]
+        mx, my = _pixels_from_dirs(du, W, H, span, vspan)
+        out.append([t, round(float(mx[0]), 1), round(float(my[0]), 1), c])
+    return out
+
+
 def _ball_identity(event, src_pts, players_by_idx, fps, window=1.2):
     """Is the trail that produced this crossing actually on the ball, or a player?
 
@@ -386,6 +403,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         if _m:
             stab_anchor_s = float(_m.group(1))
     stab_ok = stab_fail = 0
+    stab_R = {}                    # fidx -> R_abs (raw->stabilized mapping)
     frames, ball_trail = [], []
     prev_ball_xy = None        # last emitted ball pos (content px) — guided re-detection
     prev_ball_fidx = -(10 ** 9)
@@ -441,6 +459,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             n += 1; continue
         content, meta = normalize_frame(raw, span=span, region=region,
                                          fisheye_shift=fisheye_shift)
+        _content_raw = content
         if stabilize:
             if stab is None:
                 _h0, _w0 = content.shape[:2]
@@ -542,12 +561,21 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             if roi and trace_poly is None and not (metric and metric["valid"]):
                 roi_poly = grass_roi_polygon(proc)
         fidx = int(round(cap.get(cv2.CAP_PROP_POS_FRAMES)))
+        if stabilize and stab is not None:
+            stab_R[fidx] = stab.R_abs.copy()
 
         # goal ball lock-on + goal-box anchor (optional). Scans are expensive
         # (~2 s each) so only run a few, and only while searching.
         if goals and (lock is not None or (anchor is not None and anchor.ok)):
             t = fidx / fps
-            lf = proc if proc.shape[:2] == (H, W) else cv2.resize(proc, (W, H))
+            if stabilize:
+                # the goal subsystem (lock-on ball + paint-anchored box + calib
+                # polygons) stays in the raw, unstabilized pixel space it was
+                # validated in — warping it dropped the fast ball during a shot
+                _src, _ = _enhance_frame(_content_raw, enhance)
+            else:
+                _src = proc
+            lf = _src if _src.shape[:2] == (H, W) else cv2.resize(_src, (W, H))
             if anchor is not None and anchor.ok:
                 anchor.observe(t, lf)
                 anchor_draw = {}
@@ -960,6 +988,11 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
 
     anchor_info = {}
     goal_candidates = []
+    if stabilize and stab_R and lock_trail:
+        # lock-on ran on raw frames; bring its trail into the stabilized space
+        # of the players/calibration so identity checks and goal geometry agree
+        lock_trail = _map_trail_raw_to_stab(lock_trail, stab_R, fps, W, H,
+                                            span, vspan)
     if goals and goal_pose is not None and W is not None:
         players_by_idx = {fr["frame"]: (fr.get("players") or []) for fr in frames}
 

@@ -168,11 +168,27 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
   static PASC U12 stays static. Pipeline end-to-end on Sports clip 40 f: 40/40 ok.
 - Wired `vr180_pipeline.py`: `--stabilize` (default OFF), `--stabilize-anchor` (s);
   content stabilized before enhance/detection/render; json gains `"stabilize"` stats.
-- **CAVEAT:** on the Barca goal window `--stabilize` changed the goal lock-on outcome
-  (acquisition failed → 0 goal events, vs confirmed t=1284.35 without) although the ball
-  is still scanned at the same confidences 0.86–0.89 — it's a brittle-chain interaction.
-  So `--stabilize` stays **opt-in for shaky clips**, not default; goal+stabilized lock-on
-  hardening is the open follow-up.
+- **CAVEAT (RESOLVED 12-16 later):** on the Barca goal window `--stabilize` had changed
+  the goal lock-on outcome — fixed below; stabilization now reproduces the baseline goal.
+
+**12-16 later — LOCK-ON FIX UNDER STABILIZATION (validated):**
+- Root cause chain: (1) warped frames drop one faint ball detection among the 5 lock-on
+  scan frames → old greedy `_chains` broke on the first miss (`< min_len`); (2) with
+  gap-skipping a nearby weak look-alike captured the chain → replaced by a small beam
+  search in `BallLockOn._chains` (each state extends to candidates within `gate` with
+  conf ≥ 0.5×chain-mean, or skips a scan, max 2 skips, beam 4; scoring left to acquire);
+  (3) the lock-on *local tracker* then got stuck on a look-alike (white shorts) in warped
+  frames — the goal subsystem was validated in raw pixel space, so with `--stabilize` the
+  goal lock-on + paint anchor now consume the **raw** content, and after the run the raw
+  lock trail is mapped into the stabilized (trace-aligned) pixel space through the
+  per-frame rotation (`_map_trail_raw_to_stab`) so trail vs player boxes vs calibration
+  polygons agree.
+- Validated: baseline 300f @1274 (new beam chaining) → **GOAL left t=1284.35** trusted,
+  seed (1283,771) n=4 — unchanged; `--stabilize` 300f @1274 → **GOAL left t=1284.35**
+  trusted (occluded-at-mouth, approach 181 px/s, box verified); PASC 60f with
+  `--stabilize` → 0 visible fake ball markers; mapping sanity raw(1283,771)→stab
+  (1282.7,780.6) matches the measured stabilized seed. `test_goal_detect.py` ALL PASS.
+- `--stabilize` now safe with goal detection (still opt-in; app default/auto next).
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
