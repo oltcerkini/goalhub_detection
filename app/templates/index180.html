@@ -137,7 +137,8 @@ async function poll(id){
 async function showResults(id){
   const res=await (await fetch('/api/results/'+id)).json();
   const fr=res.frames||[];
-  $('runStatus').innerHTML=`<span class="ok">done</span> — ${fr.length} frames, ${res.image_size?res.image_size.join('×'):''}`;
+  const stabNote=res.stabilized?' (stabilized: camera shake corrected)':'';
+  $('runStatus').innerHTML=`<span class="ok">done</span> — ${fr.length} frames, ${res.image_size?res.image_size.join('×'):''}${stabNote}`;
   let rows='';
   fr.slice(0,60).forEach((f,i)=>{
     const ps=f.players||[];
@@ -165,7 +166,7 @@ async function showResults(id){
   $('out').innerHTML= goalHtml +
     `<video src="/api/video/${id}" controls autoplay loop muted playsinline
        style="width:100%;max-width:1200px;border-radius:8px;border:1px solid var(--line);margin-top:12px;background:#000"></video>`+
-    `<div class="mut" style="margin-top:6px">annotated video — every player boxed with its track id and pitch position (m)</div>`+
+    `${res.stabilize_auto&&res.stabilize_auto.mode==='auto'&&res.stabilize_auto.jitter_std!=null?`<div class="mut">camera shake probe: ${res.stabilize_auto.shaky?'shake detected — stabilized':'steady'} (jitter ${res.stabilize_auto.jitter_std} deg, max step ${res.stabilize_auto.max_step} deg)</div>`:''}<div class="mut" style="margin-top:6px">annotated video — every player boxed with its track id and pitch position (m)</div>`+
     `<video src="/api/follow/${id}" controls loop muted playsinline
        style="width:100%;max-width:1200px;border-radius:8px;border:1px solid var(--line);margin-top:12px;background:#000"></video>`+
     `<div class="mut" style="margin-top:6px">virtual follow-camera — perspective view that pans to the action</div>`+

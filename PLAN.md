@@ -157,15 +157,20 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
   keypoints (±0.5 px) biased slow drift → LK; loose 0.35° RANSAC tolerance let players
   into the fit (0.2 px/frame fake yaw drift on a static clip) → tight refinement;
   feature mask excludes saturated glare (floodlights), crushed blacks, side borders.
-- Shake scan (`scripts/scan_shake.py`, 45-frame windows every 60 s, all 9 clips): most
-  clips are steady; real shake found on **Sports Football Viewpt Nano** (night; pitch bob
-  ±1.9° in 3 s) and mild yaw jitter on **DD WOLVES**. (PASC "shake" flags were an artifact:
-  `normalize_frame` re-estimates the fisheye vertical shift per frame when none is passed
-  → ±20° toggling; scripts now pass `dual_fisheye.clip_pitch_shift`, as the pipeline does.)
-- Independent drift check (`scripts/measure_stab.py`: median LK displacement of static
-  features vs frame 0, no rotation model): Sports **25.6 px (1.92°) → 3.1 px (0.23°)**;
-  Barca 2970 s slow drift 2.3 → 1.0 px; static DD WOLVES 0.5 → 1.0 px (no degradation);
-  static PASC U12 stays static. Pipeline end-to-end on Sports clip 40 f: 40/40 ok.
+- **CORRECTION (12-16 evening): the first "shake scan" results were ARTIFACTS.** With
+  `normalize_frame` re-estimating the fisheye vertical shift per frame (when no shift is
+  passed) the Sports clip's estimate jumps 2.03° at frame 44 → a fake 2° "shake" (and
+  every per-frame measurement that called it without the clip shift inherited it). With
+  the deterministic `dual_fisheye.clip_pitch_shift` the Sports clip is rock steady
+  (consecutive median shift ≤ 0.03 px). Corrected whole-clip `measure_shake` screen
+  (3×45-frame windows, fixed shift): Barca 0.021°, 11B 0.028°, DD WOLVES 0.024°, PASC Fire
+  0.034°, Sports 0.0004°, PASC U11 DRV 0.022°, PASC U12 0.0007° = steady; **Barca-Challenger**
+  shaky only in its opening window t≈0 (std 1.19°, step 7.2° — setup/bump at clip start);
+  **PASC U11 Nether/VSA** mild (std 0.095°). The old "Sports 25.6→3.1 px" drift figure was
+  measured through the per-frame shift and is retired. Valid stabilization evidence now:
+  synthetic jitter (`test_stabilize_synth_shake.py`: step recovery 0.001°, last-vs-first
+  diff 6.42→0.90 px, probe flags jittered clip 0.256°/0.47° vs clean 0.0003°, PASS);
+  Barca 2970 s slow drift 2.3→0.9 px; DD static unharmed (0.7→1.0 px).
 - Wired `vr180_pipeline.py`: `--stabilize` (default OFF), `--stabilize-anchor` (s);
   content stabilized before enhance/detection/render; json gains `"stabilize"` stats.
 - **CAVEAT (RESOLVED 12-16 later):** on the Barca goal window `--stabilize` had changed
@@ -188,6 +193,20 @@ dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMe
   trusted (occluded-at-mouth, approach 181 px/s, box verified); PASC 60f with
   `--stabilize` → 0 visible fake ball markers; mapping sanity raw(1283,771)→stab
   (1282.7,780.6) matches the measured stabilized seed. `test_goal_detect.py` ALL PASS.
+
+**12-16 evening — STABILIZATION IN THE APP (auto shake probe):**
+- `stabilize180.measure_shake(...)`: quick probe — 3×45-frame windows spread over the
+  requested range, consecutive-frame rotation estimates; shaky = window jitter std > 0.08°
+  or max step > 0.5°. On synthetic jitter it flags 0.256°/0.47° vs clean 0.0003°/0.0013°.
+- `app180.py`: `_auto_stabilize(video, meta, cal, cal_v2, start, frames, opt)` — default
+  `stabilize: "auto"` runs the probe in `/api/process` and appends `--stabilize` only when
+  shaky; `true`/`1`/`on` forces it, `false`/`off` disables. Task stores `stabilized` +
+  `stabilize_auto` (jitter stats); `/api/results` exposes both; `index180.html` shows
+  "(stabilized: camera shake corrected)" and a muted probe line (steady / shake detected).
+- Tests: `test_stabilize_synth_shake.py` PASS (rotation recovery 0.001°, frame diff
+  6.42→0.90 px, probe shaky/clean); `_auto_stabilize` returns True/False correctly on the
+  synthetic clips; TestClient smoke: GET / 200 (template has the new fields), POST
+  /api/process {} → 400.
 - `--stabilize` now safe with goal detection (still opt-in; app default/auto next).
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch

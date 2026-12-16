@@ -214,3 +214,66 @@ class Stabilizer180:
         map_y = my.reshape(self.H, self.W).astype(np.float32)
         return cv2.remap(frame_bgr, map_x, map_y, self.interp,
                          borderMode=cv2.BORDER_REPLICATE)
+
+
+def measure_shake(video_path, span=None, vspan=None, region=None,
+                  fisheye_shift=None, start_s=0.0, frames=None, dur_s=None,
+                  n_windows=3, frames_per_window=45, down=3,
+                  std_thresh=0.08, step_thresh=0.5):
+    """Quick jitter probe: estimate frame-to-frame rotation in a few short
+    windows and decide whether the clip (or the requested range) is shaky.
+
+    Thresholds from the full-library shake scan: steady clips sit at
+    std <= 0.04 deg / max step <= 0.3 deg; real shake >= 0.08 / >= 0.5.
+    """
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return {"shaky": False, "error": "cannot open video"}
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    if frames:
+        dur_s = float(frames) / fps
+    if dur_s is None:
+        dur_s = (total / fps) if total > 0 else 60.0
+    from equirect import normalize_frame
+    span = float(span) if span is not None else 180.0
+    win_std = []
+    max_step = 0.0
+    n_steps = n_fails = 0
+    win = frames_per_window / fps
+    hi = start_s + max(0.0, dur_s - win)
+    starts = list(np.linspace(start_s, hi, n_windows)) if hi > start_s else [start_s]
+    for st in starts:
+        cap.set(cv2.CAP_PROP_POS_MSEC, st * 1000.0)
+        prev = None
+        steps = []
+        for _ in range(frames_per_window):
+            ok, raw = cap.read()
+            if not ok:
+                break
+            c, _m = normalize_frame(raw, span=span, region=region,
+                                    fisheye_shift=fisheye_shift)
+            if vspan is None:
+                h, w = c.shape[:2]
+                vspan = round(min(180.0, max(20.0, 180.0 * h / w)), 2)
+            g = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY)
+            if prev is not None:
+                res = estimate_rotation(prev, g, span, vspan, down=down)
+                if res is None:
+                    n_fails += 1
+                else:
+                    steps.append(euler_from_R(res["R"]))
+            prev = g
+        if steps:
+            sa = np.asarray(steps)
+            win_std.append(float(sa.std(axis=0).max()))
+            max_step = max(max_step, float(np.abs(sa).max()))
+            n_steps += len(sa)
+    cap.release()
+    jit = max(win_std) if win_std else 0.0
+    shaky = bool(jit > std_thresh or max_step > step_thresh)
+    return {"shaky": shaky, "jitter_std": round(jit, 4),
+            "max_step": round(max_step, 4), "steps": n_steps,
+            "fails": n_fails, "windows": len(win_std),
+            "span": span, "vspan": vspan}
+

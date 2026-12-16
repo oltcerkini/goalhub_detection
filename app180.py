@@ -159,6 +159,28 @@ async def calibrate(data: dict):
             "model_curves": model_curves}
 
 
+def _auto_stabilize(video_path, meta_j, cal, cal_v2, start, frames, opt="auto"):
+    """Decide whether to stabilize: 'auto' runs a quick shake probe on the
+    requested range and enables stabilization only when the camera shakes.
+    opt True/'true'/'1' forces it on, False/'off' forces it off."""
+    sm = opt.lower() if isinstance(opt, str) else opt
+    if sm in (True, "1", "on", "true", "yes"):
+        return True, {"mode": "forced"}
+    if sm not in ("auto", None):
+        return False, {"mode": "off"}
+    try:
+        from stabilize180 import measure_shake
+        span_a = float(cal.get("span_deg")) if cal_v2 else None
+        vspan_a = float(cal.get("vspan_deg")) if cal_v2 else None
+        sh = measure_shake(str(video_path), span=span_a, vspan=vspan_a,
+                           region=meta_j.get("region"),
+                           fisheye_shift=meta_j.get("fisheye_shift"),
+                           start_s=start, frames=frames)
+        return bool(sh.get("shaky")), dict(sh, mode="auto")
+    except Exception as e:                           # noqa: BLE001
+        return False, {"mode": "auto", "error": str(e)}
+
+
 @app.post("/api/process")
 async def process(data: dict):
     video_id = data.get("video_id")
@@ -193,6 +215,7 @@ async def process(data: dict):
     start = float(data.get("start", 0.0))
     frames = data.get("frames")            # None = whole clip
     vspan = data.get("vspan")              # None = inferred from the content aspect
+    stabilize_opt = data.get("stabilize", "auto")   # auto | true | false
     out_path = OUTPUT_DIR / f"{video_id}_track.json"
     out_video = OUTPUT_DIR / f"{video_id}_players.mp4"
     out_follow = OUTPUT_DIR / f"{video_id}_follow.mp4"
@@ -208,8 +231,21 @@ async def process(data: dict):
                "--render-follow", str(out_follow),
                "--enhance", "auto", "--out", str(out_path)]
         meta_p = UPLOAD_DIR / f"{video_id}.meta.json"
+        meta_j = {}
         if meta_p.exists():
-            cmd += ["--region", *[str(v) for v in json.loads(meta_p.read_text())["region"]]]
+            try:
+                meta_j = json.loads(meta_p.read_text())
+                cmd += ["--region", *[str(v) for v in meta_j["region"]]]
+            except Exception:
+                meta_j = {}
+        # camera stabilization: auto = quick shake probe on the requested range and
+        # enable only when the camera actually shakes
+        use_stab, stab_auto = _auto_stabilize(str(video_path), meta_j, cal, cal_v2,
+                                              start, frames, stabilize_opt)
+        if use_stab:
+            cmd.append("--stabilize")
+        tasks[task_id]["stabilize_auto"] = stab_auto
+        tasks[task_id]["stabilized"] = use_stab
         if trace_p.exists():
             cmd += ["--trace", str(trace_p)]
         if frames:
@@ -301,6 +337,8 @@ async def results(task_id: str):
             data["stats"] = json.loads(Path(sp).read_text())
         except Exception:
             pass
+    data["stabilized"] = bool(t.get("stabilized"))
+    data["stabilize_auto"] = t.get("stabilize_auto")
     return data
 
 
