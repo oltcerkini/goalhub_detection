@@ -71,7 +71,7 @@ BALL_ZOOM_MAX_STREAK = 25    # zoom may sustain at most N frames after a full-fr
 BALL_FULL_CONF = 0.10        # a full-frame hit must be >= this conf to re-arm zoom
 # Zoom-first ball detection: detect the ball on a zoomed perspective view of the
 # action (ball ~20px, the model's training scale); the wide pass stays as awareness.
-BALL_ZOOMVIEW_FOV = 50.0
+BALL_ZOOMVIEW_FOV = float(__import__("os").environ.get("VR180_ZOOMVIEW_FOV", "50"))
 BALL_ZOOMVIEW_W, BALL_ZOOMVIEW_H = 1920, 1080
 BALL_ZOOMVIEW_CONF = 0.20
 BALL_ZOOMVIEW_ALPHA = 0.12
@@ -878,7 +878,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     cam_yaw, cam_pitch = compute_camera_pose(
                         tgt, cam_yaw, cam_pitch,
                         dt=max(step, 1) / max(fps, 1.0), span=span, eq_w=W, eq_h=H,
-                        alpha=(1.0 if not cam_init else 0.1))
+                        alpha=(1.0 if not cam_init else 0.1),
+                        v_span=float(vspan) if vspan else 180.0)
                     cam_init = True
                 # clean normal-looking camera: render from the un-annotated frame
                 fsrc = proc if follow_clean else vis

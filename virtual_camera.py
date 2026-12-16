@@ -13,16 +13,16 @@ REF_FPS = 30.0              # alpha is defined for this rate
 PITCH_MIN, PITCH_MAX = -60.0, -10.0   # clamp the camera into the pitch band
 
 
-def equirect_xy_to_spherical(x, y, eq_w, eq_h, span):
+def equirect_xy_to_spherical(x, y, eq_w, eq_h, span, v_span=180.0):
     """Equirect pixel -> (yaw_deg, pitch_deg). Inverse of the pixel mapping."""
     yaw = (x / eq_w - 0.5) * span
-    pitch = (0.5 - y / eq_h) * 180.0
+    pitch = (0.5 - y / eq_h) * v_span
     return float(yaw), float(pitch)
 
 
 def compute_camera_pose(ball_xy, prev_yaw, prev_pitch, dt, span,
                         eq_w, eq_h, alpha=ALPHA,
-                        pitch_clamp=(PITCH_MIN, PITCH_MAX)):
+                        pitch_clamp=(PITCH_MIN, PITCH_MAX), v_span=180.0):
     """Target the ball's direction and ease toward it.
 
     ball_xy      : (x, y) in equirect pixels (cropped content region)
@@ -36,7 +36,8 @@ def compute_camera_pose(ball_xy, prev_yaw, prev_pitch, dt, span,
     second, rescaled to the actual `dt`. Returns (yaw, pitch) in degrees.
     """
     tgt_yaw, tgt_pitch = equirect_xy_to_spherical(ball_xy[0], ball_xy[1],
-                                                  eq_w, eq_h, span)
+                                                  eq_w, eq_h, span,
+                                                  v_span=v_span)
     a = 1.0 - (1.0 - alpha) ** (dt * REF_FPS)
     yaw = prev_yaw + a * (tgt_yaw - prev_yaw)
     pitch = prev_pitch + a * (tgt_pitch - prev_pitch)

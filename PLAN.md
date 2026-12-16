@@ -17,8 +17,11 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 
 ## Current step
 
-**RESUME HERE (say "continue"):** updated **2026-12-14**. Ball + goal + teams + off-pitch
-all working (details below). **12-14:** ported the drone-era guided-zoom ball re-detection
+**RESUME HERE (say "continue"):** updated **2026-12-16**. Ball + goal + teams + off-pitch
+all working (details below). **12-16:** zoom-first was validated → **no gain, stays
+env-gated OFF** (see the 12-16 block below); follow-cam pitch aim fixed for narrow vspan;
+SigLIP team classifier tried → negative, colour stays. Ball+goal pipeline unchanged.
+**12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
 the **calibration decouple** (overlay drawn from the refit, detection keeps original).
 **Heatmap + summary are now wired into the VR180 app** (Step 5). Fine-tuning on labels +
@@ -73,13 +76,33 @@ guided zoom) uses the 1280 engine; the **goal lock-on stays on the validated 102
 (switching it to 1280 broke the Route-C approach, reverted; goal confirmed t=1284.35 again);
 PASC phantom window still 0 visible fake markers.
 
-**12-15 END-OF-DAY — zoom-first ball detection (CODE WRITTEN, NOT YET VALIDATED, gated OFF):**
+**12-15 — zoom-first ball detection (CODE WRITTEN, env-gated OFF):**
 user's architecture idea — detect the ball on a zoomed perspective view of the action
 (ball ~20 px, model's training scale) while the wide tiled pass keeps global awareness of
 players outside the zoom. Implemented in `vr180_pipeline.py` (+ `perspective_px_to_equirect`
-in `spherical_projection.py`), env-gated `VR180_ZOOMVIEW_BALL=1` (default OFF). Validation
-(goal t=1284.35, PASC phantom=0, FC-Dallas-855 flag clip) was interrupted by a terminal
-close → re-run next session (see memory `zoom_first_ball.md`), then enable + commit.
+in `spherical_projection.py`), env-gated `VR180_ZOOMVIEW_BALL=1` (default OFF).
+
+**12-16 — zoom-first VALIDATED → NO GAIN, stays OFF (not enabled):**
+- Goal window (300f @1274, gate ON): left goal still confirmed **t=1284.353**
+  occluded-at-mouth; trail byte-identical to baseline (101 pts, 0 diff).
+- PASC 69 s 60f: **0 visible fake markers** (25 low-conf/predicted frames). PASS.
+- FC-Dallas 855 flag clip: trail identical to baseline — still rides the yellow flag
+  (17 pts, same coords). Not worse, not fixed.
+- Why the no-op: FOV 50° over 1920→model input 1280 = ~26 px/deg; the far ball stays
+  ~11 px and the model returns **zero zoom-view detections on every frame**. Guided zoom
+  works because it runs at ~165 px/deg (180 px direct equirect crop ×3, gated near the
+  ball prediction). Narrowing FOV doesn't rescue acquisition: FOV 25 → still 0 dets;
+  FOV 15 → dets, but on wrong objects (player white sock; building-window dot at 0.65
+  when aimed AT the true ball). Cubic/lanczos remap doesn't help; a perspective view is
+  blurrier than a direct crop. Centroid-centred 300–600 px equirect crops also find socks.
+  Note `BallLockOn.scan` (300 px ×3, 1024 engine, chain acquisition) already is the
+  working zoomed acquisition path. Kept: gate OFF; `VR180_ZOOMVIEW_FOV` env-overridable.
+
+**12-16 — small queued items:** follow-cam `compute_camera_pose` is now vspan-aware
+(`v_span` passed through `equirect_xy_to_spherical`; default 180 unchanged) — no more
+pitch bias on narrow-vspan content. Team accuracy: tried SigLIP-base embeddings + KMeans(2)
+on torso crops (`scripts/exp_team_siglip.py`, `out/_team_siglip_sheet.jpg`) — clusters mix
+dark/white kits (4/16 agreement with colour KMeans) → negative; colour BGR KMeans stays.
 
 **✅ Calibration — resolved 2026-12-14 (decouple).** The old calibration drew the pitch
 overlay slightly off the paint; swapping in the refit broke goal detection. Now the overlay
