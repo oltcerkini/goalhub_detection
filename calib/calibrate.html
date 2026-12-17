@@ -612,11 +612,12 @@ $('save').onclick = async () => {
     const msg = `Calibrated — fit ${q.med_px != null ? q.med_px.toFixed(1) : '?'} px · `
       + `valid=${q.valid} · ${q.corners_in_frame}/4 corners`
       + (sus.length ? ` · check: ${sus.join(', ')}` : '')
+      + (j.snap && j.snap.snapped_lines ? ` · snapped ${j.snap.snapped_lines} lines onto paint (moved ${j.snap.total_moved} pts)` : '')
       + ' — white dashed = fitted pitch; it should sit on the paint.';
     gb.textContent = msg;
     if (j.model_curves){ fitModel = j.model_curves; draw(); }
     if (window.parent !== window)
-      window.parent.postMessage({type:'gh-calibrated', quality:q}, '*');
+      window.parent.postMessage({type:'gh-calibrated', quality:q, snap:j.snap}, '*');
     else alert(msg);
   } catch (err){
     alert('Calibration failed: ' + err.message);

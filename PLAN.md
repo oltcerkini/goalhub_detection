@@ -45,12 +45,23 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
    GOAL left t=1284.3533 trusted**. Turf mask generalized (colour-dominance rule) —
    verified on sports-night, DD-WOLVES-night, PASC-day and Barca frames (pitch mask
    fractions 0.52–0.64).
-   **IN PROGRESS when pc was closed:** sloppy-trace robustness test —
-   `scripts/_snap_robust.py` (jittered trace ±4–8 px, solve with/without snap;
-   added `trace_on_paint` metric but the run was interrupted). Run it first:
-   `python scripts/_snap_robust.py`; then (re)validate goal with the newly snapped
-   calibration if points changed (new mask moved clean-snapped coverage 0.190→0.253);
-   commit. Next calibration ideas: auto-propose curves (zero-click), snap UI hint.
+   **12-17: sloppy-trace robustness DONE** — auto-snap pulls jittered traces back
+   onto paint (on-paint 0.46→0.67 / 0.36→0.50, clean 0.60→0.77; all solves valid);
+   goal re-validated with new-mask snapped cal: **GOAL left t=1284.3533 trusted**
+   (boxes 0.94/0.95, n=300). Snap UI hint added. Next calibration idea:
+   auto-propose curves (zero-click), then maybe snap UI preview.
+
+**12-17 — auto-snap robustness + UI hint (validated):**
+- `scripts/_snap_robust.py` (jittered trace σ4/drift3, σ8/drift5; solve raw vs snapped):
+  snapping pulls the trace back onto paint in every case — on-paint trace fraction
+  clean 0.60→0.77, noisy-4 0.46→0.67, noisy-8 0.36→0.50; all solves valid=True.
+  Projected-pitch coverage is not a clean discriminator (noisy 0.259→0.247,
+  0.263→0.220; kept line sets differ) → on-paint trace fraction is the evidence.
+- Goal re-validated with new-mask snapped calibration + snapped trace, 300f @1274:
+  **GOAL left t=1284.3533 trusted** (boxes score 0.94/0.95, paint 0.59/0.62, n=300).
+  Note: without `--trace` the goal-box anchor cannot verify (box_ok=False) — pass it.
+- UI: trace step says "A rough trace is enough — lines snapped onto painted white
+  lines automatically"; calibrate status appends snap stats.
 
 **12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
