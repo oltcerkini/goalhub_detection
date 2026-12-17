@@ -115,9 +115,10 @@ def render_overlay(cal, frame_path, trace_path=None, out_path=None, scale=1.0):
                     cv2.circle(img, (int(p[0]), int(p[1])), 2, col, -1)
 
     q = cal.get("quality", {})
+    med = q.get("med_px")
+    mstr = f"{med:.1f}" if med is not None else "?"
     lines = [f"span {span:.1f}  vspan {vspan:.1f}  corners {q.get('corners_in_frame')}/4",
-             f"traced->model median {q.get('med_px', float('nan')):.1f} px   "
-             f"valid={q.get('valid')}"]
+             f"traced->model median {mstr} px   valid={q.get('valid')}"]
     if q.get("suspect_labels"):
         lines.append("suspect: " + ", ".join(q["suspect_labels"]))
     y = 34

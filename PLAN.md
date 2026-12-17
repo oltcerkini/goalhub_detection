@@ -48,8 +48,11 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
    **12-17: sloppy-trace robustness DONE** — auto-snap pulls jittered traces back
    onto paint (on-paint 0.46→0.67 / 0.36→0.50, clean 0.60→0.77; all solves valid);
    goal re-validated with new-mask snapped cal: **GOAL left t=1284.3533 trusted**
-   (boxes 0.94/0.95, n=300). Snap UI hint added. Next calibration idea:
-   auto-propose curves (zero-click), then maybe snap UI preview.
+   (boxes 0.94/0.95, n=300). Snap UI hint added. **Auto-propose curves (zero-click):
+   trialled and NEGATIVE** (`scripts/exp_auto_propose.py`) — photometric global fit
+   collapses into degenerate compressed-pitch poses; traced+auto-snap stays the
+   method. Next calibration ideas: DP/snake auto-trace of painted curves → existing
+   solver; snap UI preview.
 
 **12-17 — auto-snap robustness + UI hint (validated):**
 - `scripts/_snap_robust.py` (jittered trace σ4/drift3, σ8/drift5; solve raw vs snapped):
@@ -62,6 +65,16 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
   Note: without `--trace` the goal-box anchor cannot verify (box_ok=False) — pass it.
 - UI: trace step says "A rough trace is enough — lines snapped onto painted white
   lines automatically"; calibrate status appends snap stats.
+- **Zero-click auto-propose (NEGATIVE, experiment kept):** `scripts/exp_auto_propose.py`
+  fits pose+spans directly to the paint map (DE over 8 params). Every objective tried
+  (mean paint along curves, turf covered/hull area, mask-F1, tangent-aligned paint
+  score) is gamed by degenerate "compressed-pitch" poses (grazing camera at the horizon,
+  curves squashed onto the white track band). Local refinement from canonical sideline
+  seeds stays near the seed; seed ranking picked an off-pitch solution on frame 100s.
+  Note the existing traced cal itself fits halfway/near-line well but its centre circle
+  and far touchline are visibly off the white paint → room for improvement, but not via
+  raw photometric fitting. Future idea: DP/snake extraction of the painted curves, then
+  the existing trace solver.
 
 **12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
