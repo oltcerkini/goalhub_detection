@@ -96,7 +96,11 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
   Note the existing traced cal itself fits halfway/near-line well but its centre circle
   and far touchline are visibly off the white paint → room for improvement, but not via
   raw photometric fitting. Future idea: DP/snake extraction of the painted curves, then
-  the existing trace solver.
+  the existing trace solver. **Retried 12-17 late** (`scripts/exp_auto_propose2.py`):
+  uniform density + realistic sideline camera box + zero-intolerant per-curve
+  sqrt-coverage score — DE reaches 0.80 vs 0.576 for the real calibration, but the
+  winner is still a collapse (near touchline above far, circle 11 px tall). The
+  trace+auto-snap flow stays the zero-click closest; auto-trace via DP remains open.
 - **Calibration-accuracy finding → root cause + fix (uniform equirect density):**
   the trace-only fit was under-determined in depth; fitting vspan freely let it drift
   to a distorted local minimum (vspan 51° instead of the uniform-equirect 69–70°).
