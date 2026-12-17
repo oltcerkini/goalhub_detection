@@ -466,6 +466,54 @@ def _event(run):
             "ball_eq": (run[len(run) // 2][5], run[len(run) // 2][6])}
 
 
+def detect_shots_px(trail, pose, side, W, H, span=180.0, vspan=180.0, fps=24.0,
+                    clean_conf=0.5, vmin_px_s=80.0, min_run=4, max_gap_s=0.5,
+                    max_speed_px_s=1500.0, max_predict_s=1.6):
+    """Shot on target = any fast coherent ball run whose extrapolated path
+    reaches the goal mouth (saved, scored, or beaten by the keeper alike).
+
+    Unlike fast_approach_segment (last run only, used by the goal rule), this
+    enumerates EVERY fast run in the trail and asks predict_occluded_goal_px
+    whether the path reaches the mouth polygon.  trail: (x, y, frame, conf).
+    """
+    clean = sorted([(f / fps, float(x), float(y), float(c))
+                    for x, y, f, c in trail if c >= clean_conf],
+                   key=lambda z: z[0])
+    if len(clean) < min_run + 1:
+        return []
+    runs, cur = [], []
+    for i in range(len(clean) - 1):
+        dt = clean[i + 1][0] - clean[i][0]
+        dpx = float(np.hypot(clean[i + 1][1] - clean[i][1],
+                             clean[i + 1][2] - clean[i][2]))
+        s = dpx / dt if dt > 1e-3 else 0.0
+        if dt <= max_gap_s and vmin_px_s <= s <= max_speed_px_s:
+            cur.append(i)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    if not runs:
+        return []
+    poly = goal_mouth_polygon(pose, side, W, H, span, vspan)
+    events = []
+    for r in runs:
+        if len(r) < min_run:
+            continue
+        seg = clean[r[0]: r[-1] + 2]
+        tr = [(x, y, int(round(t * fps)), c) for (t, x, y, c) in seg]
+        ev = predict_occluded_goal_px(tr, poly, side=side, fps=fps,
+                                      max_predict_s=max_predict_s)
+        if not ev:
+            continue
+        e = ev[0]
+        e["run_start_s"] = float(seg[0][0])
+        e["run_end_s"] = float(seg[-1][0])
+        events.append(e)
+    return events
+
+
 # ---- synthetic self-test -------------------------------------------------- #
 def _trail_from_3d(pts, pose, W, H, span, frames, noise=0.0, seed=0, vspan=180.0):
     rng = np.random.default_rng(seed)

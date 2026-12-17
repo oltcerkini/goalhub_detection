@@ -31,6 +31,23 @@ def main():
     team_a = [t for t in labels if labels[t] == "Team A"]
     assert len(team_a) == 10, len(team_a)
     assert labels[110] == labels[111] == labels[112] == "Unknown", labels
+
+    # GK -> team attribution from pitch geometry: the team whose outfield mean
+    # x is more negative defends the -x goal.
+    tg = TeamStructure(pitch, min_samples=5)
+    for _ in range(8):
+        tg.observe(1, -44.0, 2.0)      # keeper in the -x box -> defends -x
+        tg.observe(2, 47.0, -3.0)      # keeper in the +x box -> defends +x
+    for _ in range(8):
+        tg.observe(10, -20.0, 0.0)     # Team A outfield sits toward -x
+        tg.observe(11, -10.0, 5.0)
+        tg.observe(20, 15.0, 0.0)      # Team B outfield sits toward +x
+        tg.observe(21, 25.0, -5.0)
+    tm2 = {10: "Team A", 11: "Team A", 20: "Team B", 21: "Team B"}
+    gk = tg.gk_teams(lambda t: tm2.get(t, "Other"))
+    assert gk == {1: "Team A", 2: "Team B"}, gk
+    # without both team labels nothing is attributed (no guessing)
+    assert tg.gk_teams(lambda t: "Team A" if t in (10, 11) else "Other") == {}
     print("PASS: team_structure")
 
 

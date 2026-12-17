@@ -49,6 +49,34 @@ class TeamStructure:
     def role(self, tid, roles=None):
         return (roles if roles is not None else self.roles()).get(int(tid))
 
+    def gk_teams(self, team_of):
+        """goalkeeper tid -> "Team A"/"Team B" from pitch geometry.
+
+        Both teams' outfield shapes shift with the ball, but the defending
+        team's players sit between the ball and their own goal — so over the
+        window the team with the more negative mean x is the one defending the
+        -x goal (and the other defends +x).  Keepers are kitted differently, so
+        this is the cue that survives the colour classifier ("Other").
+        """
+        roles = self.roles()
+        gks = {tid: side for tid, r in roles.items()
+               if r[0] == "goalkeeper" for side in (r[1],)}
+        if not gks:
+            return {}
+        xs = {}
+        for tid, pts in self._pos.items():
+            if tid in roles:                      # keeper/referee tracks are not outfield
+                continue
+            lab = team_of(tid)
+            if lab in ("Team A", "Team B"):
+                xs.setdefault(lab, []).extend(p[0] for p in pts)
+        if set(xs) != {"Team A", "Team B"}:
+            return {}
+        means = {k: float(np.mean(v)) for k, v in xs.items()}
+        left = "Team A" if means["Team A"] < means["Team B"] else "Team B"
+        right = "Team B" if left == "Team A" else "Team A"
+        return {tid: (left if side == "-x" else right) for tid, side in gks.items()}
+
 
 def frame_labels(tracks, team_of, roles, max_outfield=10):
     """Display label per player in one frame.

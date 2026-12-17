@@ -58,7 +58,23 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
    the equirect model (far line ~20–35 px off, circle ~60 px high); interior refits
    match the circle but break the near touchline (auto-refit 103 px, manual refit2
    ~730 px — it wasn't a valid calibration) → not adopted; trace solve's compromise
-   kept. Next ideas: DP/snake auto-trace; snap UI preview.
+   kept. **12-17 late shipped:** GK→team attribution (`gk_teams`) + shot events
+   (`shot_events`, 1 shot left t=1284.36 → goal 1284.59; 0 false). Next: DP/snake
+   auto-trace; snap UI preview.
+
+**12-17 late — GK→team attribution + shot events (shipped):**
+- `TeamStructure.gk_teams(team_of)`: attributes each keeper to Team A/B from pitch
+  geometry — the team whose outfield mean x is more negative defends the -x goal
+  (shapes shift with the ball; the defending team sits between ball and own goal).
+  Validated on the 1274 window: GK −x → Team B, GK +x → Team A, and an independent
+  cue (mean GK↔team distance: 41 vs 50 m; 34 vs 39 m) agrees. JSON gains
+  `gk_teams`; render tag shows "GK (Team B)"; unit test in test_team_structure.
+- Shot events: `goal_detect.detect_shots_px` — every fast coherent ball run
+  (conf ≥0.5, ≥80 px/s, ≥4 steps) whose extrapolated pixel path reaches a goal
+  mouth. JSON gains `shot_events` (deduped per side 5 s, `goal_t` linked to a
+  confirmed goal). Real run: exactly 1 shot — left t=1284.36 (274 px/s),
+  goal_t=1284.59; 0 on the other side; 0 in the pre-goal 150f window; unit test
+  in test_goal_detect. Needs --goals + valid calibration (goal_pose).
 
 **12-17 — auto-snap robustness + UI hint (validated):**
 - `scripts/_snap_robust.py` (jittered trace σ4/drift3, σ8/drift5; solve raw vs snapped):

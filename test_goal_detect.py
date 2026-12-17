@@ -195,6 +195,27 @@ def test_physics_curved_shot():
     print("  physics curved shot: PASS (into=1 deg2; away=0)")
 
 
+def test_detect_shots():
+    """Shots on target: every fast run whose extrapolated path reaches the mouth."""
+    from calib.goal_detect import detect_shots_px, goal_mouth_polygon
+    poly = goal_mouth_polygon(POSE, "left", W, H, 180.0, 180.0)
+    c = poly.mean(0)
+    n = 10
+    into = [(float(c[0] - 12.0 * (n - 1 - i)), float(c[1]), i, 0.9) for i in range(n)]
+    away = [(float(c[0] - 120.0 - 12.0 * i), float(c[1]), i, 0.9) for i in range(n)]
+    slow = [(float(c[0] - 2.0 * (n - 1 - i)), float(c[1]), i, 0.9) for i in range(n)]
+    ev = detect_shots_px(into, POSE, "left", W, H, 180.0, 180.0, fps=FPS)
+    assert len(ev) == 1, f"into-mouth run expected 1 shot, got {len(ev)}"
+    assert ev[0]["side"] == "left" and ev[0]["approach_px_s"] > 200, ev[0]
+    assert detect_shots_px(away, POSE, "left", W, H, 180.0, 180.0, fps=FPS) == [], \
+        "ball moving away from the mouth is not a shot"
+    assert detect_shots_px(slow, POSE, "left", W, H, 180.0, 180.0, fps=FPS) == [], \
+        "slow ball movement is not a shot"
+    assert detect_shots_px(into, POSE, "right", W, H, 180.0, 180.0, fps=FPS) == [], \
+        "left-goal shot must not register at the right goal"
+    print("  shot events: PASS (into=1; away/slow/wrong-goal=0)")
+
+
 if __name__ == "__main__":
     print("goal detect tests:")
     r = synthetic_test(verbose=False)
@@ -208,4 +229,5 @@ if __name__ == "__main__":
     test_trajectory_px_mouth_entry()
     test_fast_approach_segment()
     test_physics_curved_shot()
+    test_detect_shots()
     print("ALL PASS")

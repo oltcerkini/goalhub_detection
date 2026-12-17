@@ -43,7 +43,7 @@ from ball_zoom import (guided_zoom_candidates, motion_blob_near_prediction,  # n
                        merge_candidates)
 from goal_detect import (detect_goal_entries, goal_mouth_polygon,      # noqa: E402
                          predict_occluded_goal_px, fast_approach_segment,
-                         pitch3d_to_equirect)
+                         detect_shots_px, pitch3d_to_equirect)
 from goal_anchor import GoalAnchor                          # noqa: E402
 from team_classifier import TeamClassifier                  # noqa: E402
 from team_structure import TeamStructure, frame_labels      # noqa: E402
@@ -415,6 +415,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     lock_trail = []            # [t, x, y, conf] content-pixel detections
     goal_pose = None
     goal_events = []
+    shot_events = []
     scan_buf, scan_times = [], []
     acq_attempts = 0
     scan_pause_until = -1e9
@@ -884,6 +885,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     team_clf.cluster()          # re-cluster periodically (stable)
                     last_cluster_fidx = fidx
             _roles = team_struct.roles() if team_struct is not None else {}
+            _gk_team = (team_struct.gk_teams(team_clf.get_team)
+                        if (team_struct is not None and team_clf is not None) else {})
             _flabels = (frame_labels(tracks, team_clf.get_team, _roles)
                         if team_clf is not None else {})
             for p in tracks:
@@ -892,6 +895,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 col = TEAM_BGR.get(team, TEAM_BGR["Unknown"])
                 cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2)
                 tag = f'#{p["id"]} {team}' if team != "Unknown" else f'#{p["id"]}'
+                if team == "GK" and p["id"] in _gk_team:
+                    tag = f'#{p["id"]} GK ({_gk_team[p["id"]]})'
                 if p.get("pitch_m"):
                     tag += f'  {p["pitch_m"][0]:.1f},{p["pitch_m"][1]:.1f} m'
                 org = (x1, max(16, y1 - 6))
@@ -1058,6 +1063,37 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         # A goal is only reported as a GOAL when box AND ball identity both check
         # out. Candidates that fail either are kept (honestly) but not claimed.
         goal_events = [e for e in goal_candidates if e["trusted"]]
+
+        # shot events: any fast coherent ball run whose extrapolated path reaches
+        # a goal mouth (scored, saved or wide-of-the-keeper alike). Informational.
+        shot_events = []
+        for name, pts in srcs:
+            if not pts:
+                continue
+            for side in ("left", "right"):
+                for e in detect_shots_px(pts, goal_pose, side, W, H, span, vspan,
+                                         fps=fps):
+                    e["source"] = name
+                    shot_events.append(e)
+        shot_events.sort(key=lambda e: (e["side"], e["t_start"]))
+        _shots = []
+        for e in shot_events:
+            if (_shots and e["side"] == _shots[-1]["side"]
+                    and abs(e["t_start"] - _shots[-1]["t_start"]) < 5.0):
+                if e["approach_px_s"] > _shots[-1]["approach_px_s"]:
+                    _shots[-1] = e
+                continue
+            _shots.append(e)
+        for e in _shots:
+            g = next((g for g in goal_events if g["side"] == e["side"]
+                      and abs(g["t_start"] - e["t_start"]) < 6.0), None)
+            e["goal_t"] = float(g["t_start"]) if g is not None else None
+        shot_events = _shots
+        if verbose:
+            for e in shot_events:
+                print(f"  [shot] {e['side']} t={e['t_start']:.2f}s "
+                      f"approach={e['approach_px_s']:.0f}px/s "
+                      f"goal={'yes' if e['goal_t'] is not None else 'no'}")
         if verbose:
             for s, v in anchor_info.items():
                 print(f"  [goal] anchor {s} ({v['label']}): score={v['best_score']:.2f} "
@@ -1083,12 +1119,15 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         "fps": fps, "frames": frames, "ball_trail": ball_trail,
         "goals_enabled": bool(goals), "goal_events": goal_events,
         "goal_candidates": goal_candidates, "goal_anchor": anchor_info,
+        "shot_events": shot_events,
         "ball_lockon_trail": lock_trail,
         "stabilize": ({"anchor_s": stab_anchor_s, "frames_ok": stab_ok,
                        "frames_fail": stab_fail} if stabilize else None),
         "team_labels": (team_clf.all_labels if team_clf is not None else None),
         "team_roles": ({str(k): list(v) for k, v in team_struct.roles().items()}
                        if team_struct is not None else None),
+        "gk_teams": ({str(k): v for k, v in team_struct.gk_teams(team_clf.get_team).items()}
+                     if (team_struct is not None and team_clf is not None) else None),
     }
     if verbose:
         print(f"done: {len(frames)} frames in {time.time()-t0:.0f}s; "
