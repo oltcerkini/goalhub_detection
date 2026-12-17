@@ -75,6 +75,14 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
   and far touchline are visibly off the white paint → room for improvement, but not via
   raw photometric fitting. Future idea: DP/snake extraction of the painted curves, then
   the existing trace solver.
+- **Calibration-accuracy finding (open):** on the Barca 85s snapped trace the solver
+  drops `touchline_far` as mistraced: the fitted model puts the far touchline at
+  y≈698 vs the painted/traced line at y≈741 (44 px), and the projected centre circle is
+  ~40% too wide / ~65 px too high, while halfway and near touchline fit (2 px).
+  Pitch-dim sweep L∈{100,105,110} × W∈{60..70} (18 solves) does not reconcile it —
+  far line only reaches y≈700–716, and only L=100/W=70 keeps the label (still 26 px off).
+  Likely an equirect-model vs camera mismatch or trace inconsistency; goal detection is
+  unaffected (goal box is anchored to the traced goal frames, validated t=1284.35).
 
 **12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
