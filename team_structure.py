@@ -78,14 +78,16 @@ class TeamStructure:
         return {tid: (left if side == "-x" else right) for tid, side in gks.items()}
 
 
-def frame_labels(tracks, team_of, roles, max_outfield=10):
+def frame_labels(tracks, team_of, roles, max_outfield=10, weight=None):
     """Display label per player in one frame.
 
     tracks   : the frame's player records (id, conf, ...)
     team_of  : tid -> "Team A" / "Team B" / "Other" / "Unknown" (colour classifier)
     roles    : tid -> ("goalkeeper", side) | ("referee", side) (TeamStructure)
     Position roles win over colour (a keeper's kit is often "Other" by hue).
-    Outfield players are capped at `max_outfield` per team (best conf kept).
+    Outfield players are capped at `max_outfield` per team: `weight` (tid -> number,
+    e.g. sampled frames) picks the ones that stay, so the cut does not flicker
+    between frames; confidence is the tie-break.
     """
     labels = {}
     for p in tracks:
@@ -100,7 +102,11 @@ def frame_labels(tracks, team_of, roles, max_outfield=10):
     for team in ("Team A", "Team B"):
         keep = [p for p in tracks if labels.get(int(p["id"])) == team]
         if len(keep) > max_outfield:
-            keep.sort(key=lambda p: -float(p.get("conf", 0.0)))
+            if weight is not None:
+                keep.sort(key=lambda p: (-float(weight(int(p["id"]))),
+                                         -float(p.get("conf", 0.0))))
+            else:
+                keep.sort(key=lambda p: -float(p.get("conf", 0.0)))
             for p in keep[max_outfield:]:
                 labels[int(p["id"])] = "Unknown"
     return labels

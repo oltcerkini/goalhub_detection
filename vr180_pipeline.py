@@ -879,19 +879,20 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     # sample the CLEAN content frame — `vis` already has the pitch
                     # overlay lines drawn, which can cross a torso and bias the kit
                     team_clf.sample(proc, p["id"], p["bbox"], fidx)
-                if (team_clf.n_sampled_frames >= 40
-                        and len(team_clf.sampled_track_ids) >= 8
+                if (team_clf.n_ready_tracks >= 8
                         and fidx - last_cluster_fidx >= 96):
-                    team_clf.cluster()          # re-cluster periodically (stable)
+                    team_clf.cluster()          # first as soon as enough tracks are ready
                     last_cluster_fidx = fidx
             _roles = team_struct.roles() if team_struct is not None else {}
             _gk_team = (team_struct.gk_teams(team_clf.get_team)
                         if (team_struct is not None and team_clf is not None) else {})
-            _flabels = (frame_labels(tracks, team_clf.get_team, _roles)
+            _flabels = (frame_labels(tracks, team_clf.get_team, _roles,
+                                     weight=team_clf.sample_count)
                         if team_clf is not None else {})
             for p in tracks:
                 x1, y1, x2, y2 = [int(v) for v in p["bbox"]]
                 team = _flabels.get(p["id"], "Unknown")
+                p["team"] = team                    # per-frame label in the run json
                 col = TEAM_BGR.get(team, TEAM_BGR["Unknown"])
                 cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2)
                 tag = f'#{p["id"]} {team}' if team != "Unknown" else f'#{p["id"]}'

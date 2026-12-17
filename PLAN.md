@@ -62,6 +62,29 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
    (`shot_events`, 1 shot left t=1284.36 → goal 1284.59; 0 false). Next: DP/snake
    auto-trace; snap UI preview.
 
+**12-17 late — user feedback round: team-label stability + stabilizer check:**
+- Team colours were flickering: labels only changed at the 96-frame re-cluster, new/
+  re-id'd tracks stayed "Unknown" up to 4 s, the 40-frame warm-up showed everything
+  grey, the ≤10/team frame cap cut by per-frame conf (flicker), spurious "Other" from
+  one noisy sample, and re-cluster could rename teams. Fixes (TeamClassifier +
+  frame_labels + pipeline): live per-sample voting once a cluster model exists (new
+  track labelled after 2 samples; `all_labels` includes live labels), cluster centres
+  matched to previous so Team A/B names never swap, hysteresis on label flips
+  (flip only if own votes ≥2× support), Other hue must hold in ≥60% of samples,
+  first cluster as soon as 8 tracks have ≥2 samples (was: 40 frames), cap keeps
+  tracks by sample count then conf. Results on the same 150f @1274 run: first team
+  frame 39→8, Unknown player-frames 37.8%→22.5% (18% after warm-up), label flips
+  7→5 (remaining are role acquisitions GK/Ref: expected), Team A/B 21/19→21/17,
+  `team_eval` unchanged 0.893, new `test_team_stability.py` passes. Render json now
+  carries per-player `team` per frame (for the app/verification).
+- Stabilizer complaint checked with measurements: shake probe on all 6 library clips
+  — 5 steady (std 0.012–0.045°, max step 0.03–0.22°), only Barca-Challenger opening
+  flagged (1.19° / 7.24°) but frames 0–8 are a start-up bump with motion-blurred
+  frames where rotation estimation fails (NONE at down 2/3/4) → nothing for
+  rotation stabilization to estimate; after the bump the clip is steady. So auto
+  correctly skips stabilization on steady clips (UI shows "steady"); added a
+  `stabilize` selector (auto / always / off) to the app form so it can be forced.
+
 **12-17 late — GK→team attribution + shot events (shipped):**
 - `TeamStructure.gk_teams(team_of)`: attributes each keeper to Team A/B from pitch
   geometry — the team whose outfield mean x is more negative defends the -x goal

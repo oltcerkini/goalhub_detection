@@ -34,6 +34,14 @@ class TeamClassifier:
     Labels are neutral ("Team A" / "Team B") since KMeans cluster indices
     are arbitrary. The user picks which team is theirs in the post-processing
     team filter modal (where they can see actual track IDs).
+
+    Stability: once a cluster model exists, every sampled frame also votes for
+    its track's team by nearest centre / Other hue rule, so a new or re-id'd
+    track (track ids fragment constantly) is labelled within a couple of
+    samples instead of staying "Unknown" until the next re-cluster. Re-clusters
+    keep the old Team A/B naming by matching centres (luminance ordering is the
+    first-cluster / fallback rule), and a track's existing label only flips if
+    its own votes clearly support the new side (hysteresis).
     """
 
     def __init__(self, min_samples=10, sample_every=5,
@@ -50,6 +58,9 @@ class TeamClassifier:
         self._med_data = {}
         self._lum_data = {}
         self._labels = {}
+        self._centers = None            # (2,4) KMeans centres of the last cluster
+        self._center_names = None       # cluster index -> "Team A"/"Team B"
+        self._votes = defaultdict(lambda: defaultdict(int))   # tid -> {label: n}
 
     def sample(self, frame, track_id, bbox, frame_idx):
         """Sample centre-torso kit colour (BGR mean), EXCLUDING pitch grass and
@@ -107,6 +118,58 @@ class TeamClassifier:
             self._lum_data.setdefault(frame_idx, {})[track_id] = (
                 float(np.percentile(lum, 15)), float(np.percentile(lum, 85)))
 
+        # live vote once a cluster model exists (stable labels for new/re-id'd tracks)
+        if self._centers is not None:
+            self._cast_vote(track_id)
+
+    # ---- live classification (between re-clusters) ------------------------- #
+    def _feature_of(self, tid):
+        cols = [tracks[tid] for tracks in self._frame_data.values() if tid in tracks]
+        if not cols:
+            return None
+        col = np.median(np.array(cols, float), axis=0)
+        rr = [tr[tid] for tr in self._lum_data.values() if tid in tr]
+        ratio = (float(np.median([p85 / max(p15, 1.0) for p15, p85 in rr]))
+                 if rr else 1.0)
+        return np.concatenate([col, [RATIO_W * ratio]])
+
+    def _is_other_track(self, tid):
+        import cv2
+        meds = [tracks[tid] for tracks in self._med_data.values() if tid in tracks]
+        if not meds:
+            return False
+        med = np.median(np.array(meds), axis=0)
+        hsv = cv2.cvtColor(np.uint8([[np.clip(med, 0, 255)]]),
+                           cv2.COLOR_BGR2HSV)[0][0]
+        if not is_other_kit(hsv):
+            return False
+        # the chromatic kit colour must be consistent across the track's samples
+        # (a noisy far-player crop must not turn yellow/red on one bad frame)
+        hits = 0
+        for m in meds:
+            hm = cv2.cvtColor(np.uint8([[np.clip(m, 0, 255)]]),
+                              cv2.COLOR_BGR2HSV)[0][0]
+            hits += int(is_other_kit(hm))
+        return hits >= 0.6 * len(meds)
+
+    def _nearest_team(self, feat):
+        d = ((self._centers - feat[None, :]) ** 2).sum(1)
+        return self._center_names[int(np.argmin(d))]
+
+    def _cast_vote(self, tid):
+        if self._is_other_track(tid):
+            self._votes[tid]["Other"] += 1
+            return
+        feat = self._feature_of(tid)
+        if feat is not None:
+            self._votes[tid][self._nearest_team(feat)] += 1
+
+    def _live_label(self, tid):
+        v = self._votes.get(tid)
+        if v and sum(v.values()) >= 2:            # need a little evidence
+            return max(v.items(), key=lambda kv: kv[1])[0]
+        return None
+
     def cluster(self):
         """Median kit colour (BGR) + luminance contrast per track. Chromatic
         non-team kits -> "Other". Remaining tracks -> KMeans(2) (no hue-wrap, so
@@ -145,7 +208,14 @@ class TeamClassifier:
             med = np.median(np.array(meds), axis=0)
             hsv = cv2.cvtColor(np.uint8([[np.clip(med, 0, 255)]]),
                                cv2.COLOR_BGR2HSV)[0][0]
-            if is_other_kit(hsv):
+            if not is_other_kit(hsv):
+                continue
+            hits = 0
+            for m in meds:
+                hm = cv2.cvtColor(np.uint8([[np.clip(m, 0, 255)]]),
+                                  cv2.COLOR_BGR2HSV)[0][0]
+                hits += int(is_other_kit(hm))
+            if hits >= 0.6 * len(meds):
                 other.add(tid)
 
         data_tids = [t for t in tids if t not in other]
@@ -155,11 +225,31 @@ class TeamClassifier:
                              for t in data_tids], float)
             km = KMeans(n_clusters=2, random_state=0, n_init=5).fit(data)
             centers = km.cluster_centers_
-            lum = centers[:, :3].sum(axis=1)                    # brightness
-            order = np.argsort(lum)                             # dimmer = Team A (stable)
-            team_of = {int(order[0]): "Team A", int(order[1]): "Team B"}
+            name_of = None
+            if self._centers is not None and self._center_names is not None:
+                # keep the previous Team A/B naming: match each new centre to the
+                # old one it replaced (a re-cluster must not swap the colours)
+                old = np.asarray(self._centers, float)
+                dd = ((centers[:, None, :] - old[None, :, :]) ** 2).sum(-1)
+                a, b = int(np.argmin(dd[0])), int(np.argmin(dd[1]))
+                if a != b:
+                    name_of = {0: self._center_names[a], 1: self._center_names[b]}
+            if name_of is None:
+                lum = centers[:, :3].sum(axis=1)                # brightness
+                order = np.argsort(lum)                         # dimmer = Team A (stable)
+                name_of = {int(order[0]): "Team A", int(order[1]): "Team B"}
             for i, tid in enumerate(data_tids):
-                labels[tid] = team_of[int(km.labels_[i])]
+                lab = name_of[int(km.labels_[i])]
+                prev = self._labels.get(tid)
+                if prev in ("Team A", "Team B") and prev != lab:
+                    # hysteresis: only flip a track's existing label if its own
+                    # live votes clearly support the other team
+                    v = self._votes.get(tid) or {}
+                    if v.get(lab, 0) < 2 * max(v.get(prev, 0), 1):
+                        lab = prev
+                labels[tid] = lab
+            self._centers = np.array(centers, float)
+            self._center_names = dict(name_of)
         self._labels = labels
         na = sum(v == "Team A" for v in labels.values())
         nb = sum(v == "Team B" for v in labels.values())
@@ -167,7 +257,11 @@ class TeamClassifier:
         print(f"  TeamClassifier: {na} A, {nb} B, {no} other ({len(tids)} tracks)")
 
     def get_team(self, track_id):
-        return self._labels.get(track_id, "Unknown")
+        lab = self._labels.get(track_id)
+        if lab is not None:
+            return lab
+        live = self._live_label(track_id)
+        return live if live is not None else "Unknown"
 
     @property
     def sampled_track_ids(self):
@@ -177,6 +271,24 @@ class TeamClassifier:
     def n_sampled_frames(self):
         return len(self._frame_data)
 
+    def sample_count(self, tid):
+        return sum(1 for d in self._frame_data.values() if tid in d)
+
+    @property
+    def n_ready_tracks(self):
+        """Tracks with >= 2 sampled frames (enough to cluster a team from)."""
+        cnt = defaultdict(int)
+        for d in self._frame_data.values():
+            for tid in d:
+                cnt[tid] += 1
+        return sum(1 for v in cnt.values() if v >= 2)
+
     @property
     def all_labels(self):
-        return dict(self._labels)
+        out = dict(self._labels)
+        for tid in self._votes:
+            if tid not in out:
+                live = self._live_label(tid)
+                if live is not None:
+                    out[tid] = live
+        return out
