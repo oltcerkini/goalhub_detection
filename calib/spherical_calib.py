@@ -366,7 +366,8 @@ def _goal_frame_curve(spec, n=50):
 
 
 def fit_pixel(traces, W, H, geom, pose0, span0, vspan0, max_nfev=120, f_scale=2.0,
-              frame_traces=None, frame_specs=None, frame_w=1.5):
+              frame_traces=None, frame_specs=None, frame_w=1.5,
+              uniform_density=False):
     """Refine (P, rvec, span, vspan) minimising traced-pixel -> model px distance.
 
     traces: [(x_px, y_px, label)] already parity-mapped. points are compared to
@@ -378,6 +379,13 @@ def fit_pixel(traces, W, H, geom, pose0, span0, vspan0, max_nfev=120, f_scale=2.
     painted goal frames is what fixes the metre accuracy at the goal line. Their
     residuals are scaled by `frame_w` so the robust loss keeps them in play
     instead of down-weighting them like a far-field outlier.
+
+    uniform_density: an equirect frame (cropped or not) has equal angular
+    resolution on both axes -> vspan = span * H / W. Fitting vspan freely lets
+    the solver trade it against the pose and settle in a distorted local minimum
+    (e.g. vspan 51 instead of 69 deg on the Barca trace), which then falls back
+    to dropping a curve as "mistraced". Confining the search to 7 params removes
+    that degenerate direction.
     """
     groups = {}
     for x, y, lab in traces:
@@ -391,9 +399,13 @@ def fit_pixel(traces, W, H, geom, pose0, span0, vspan0, max_nfev=120, f_scale=2.
     fgroups = {k: np.asarray(v, float) for k, v in fgroups.items()}
     fcurves = {lab: _goal_frame_curve(frame_specs[lab]) for lab in fgroups}
 
+    def spans(p):
+        span = float(p[6])
+        return span, (span * H / W if uniform_density else float(p[7]))
+
     def per_point(p, scale_frames=True):
         pose = {"P": p[:3], "rvec": p[3:6]}
-        span, vs = float(p[6]), float(p[7])
+        span, vs = spans(p)
         fw = frame_w if scale_frames else 1.0
         out = []
         for lab, pts in groups.items():
@@ -408,13 +420,19 @@ def fit_pixel(traces, W, H, geom, pose0, span0, vspan0, max_nfev=120, f_scale=2.
             out.append(fw * cKDTree(c).query(pts)[0])
         return np.concatenate(out)
 
-    lo = np.array([-200, 0.5, -200, -np.pi, -np.pi, -np.pi, 120.0, 20.0])
-    hi = np.array([200, 120, 200, np.pi, np.pi, np.pi, 220.0, 200.0])
+    if uniform_density:
+        lo = np.array([-200, 0.5, -200, -np.pi, -np.pi, -np.pi, 120.0])
+        hi = np.array([200, 120, 200, np.pi, np.pi, np.pi, 220.0])
+        inits = ([*pose0["P"], *pose0["rvec"], sp] for sp in (span0, 180.0, 150.0))
+    else:
+        lo = np.array([-200, 0.5, -200, -np.pi, -np.pi, -np.pi, 120.0, 20.0])
+        hi = np.array([200, 120, 200, np.pi, np.pi, np.pi, 220.0, 200.0])
+        inits = ([*pose0["P"], *pose0["rvec"], sp, vs]
+                 for sp, vs in ((span0, vspan0), (180.0, 180.0),
+                                (180.0, round(180.0 * H / W, 1)), (150.0, 70.0)))
     best = None
-    for sp, vs in ((span0, vspan0), (180.0, 180.0), (180.0, round(180.0 * H / W, 1)),
-                   (150.0, 70.0)):
-        x0 = np.clip(np.array([*pose0["P"], *pose0["rvec"], sp, vs], float),
-                     lo + 1e-6, hi - 1e-6)
+    for x0 in inits:
+        x0 = np.clip(np.array(x0, float), lo + 1e-6, hi - 1e-6)
         try:
             r = least_squares(per_point, x0, bounds=(lo, hi), method="trf",
                               max_nfev=max_nfev, xtol=1e-10, ftol=1e-10,
@@ -422,15 +440,16 @@ def fit_pixel(traces, W, H, geom, pose0, span0, vspan0, max_nfev=120, f_scale=2.
         except Exception:
             continue
         d = per_point(r.x)
-        k90 = max(1, int(0.9 * len(d)))
-        trim = float(np.mean(np.sort(d)[:k90]))
-        if best is None or trim < best[0]:
-            best = (trim, r.x.copy(), d)
+        # median, not a 90% trim: a trim lets a candidate win by abandoning one
+        # whole curve as "outliers" (which then gets dropped as mistraced)
+        sel = float(np.median(d))
+        if best is None or sel < best[0]:
+            best = (sel, r.x.copy(), d)
     if best is None:
         raise RuntimeError("pixel refinement failed")
-    trim, p, _d_scaled = best
+    _sel, p, _d_scaled = best
     pose = {"P": p[:3], "rvec": p[3:6], "R": rotmat(p[3:6]).tolist()}
-    span, vs = float(p[6]), float(p[7])
+    span, vs = spans(p)
     d = per_point(p, scale_frames=False)        # honest, unscaled pixel residuals
     per, idx = {}, 0
     for lab, pts in groups.items():
@@ -530,6 +549,7 @@ def calibration_from_traces(src, span=None, verbose=True):
     fit_vs = bool(data.get("fit_vspan", False))
     vspan0 = float(data.get("vspan_deg", 180.0))
     frame_w = float(data.get("goal_frame_weight", 1.5))
+    uniform_density = bool(data.get("uniform_density", True))
 
     # robust loss: a mistraced near-horizon line (~1 px = metres) can be 100x off
     # and would otherwise swamp the least-squares fit.
@@ -571,7 +591,8 @@ def calibration_from_traces(src, span=None, verbose=True):
     for _ in range(3):
         try:
             px = fit_pixel(traces, W, H, geom, pose, span, vspan_used,
-                           frame_traces=ftraces, frame_specs=frames, frame_w=frame_w)
+                           frame_traces=ftraces, frame_specs=frames, frame_w=frame_w,
+                           uniform_density=uniform_density)
         except Exception as e:                              # noqa: BLE001
             if verbose:
                 print(f"  pixel refinement unavailable ({e}); using metric fit")

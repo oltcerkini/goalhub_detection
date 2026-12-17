@@ -28,7 +28,8 @@ def make_synthetic_trace(path, W=3401, H=1586, span=180.0, dims=None, n=25, nois
     for lab, spec in geom.items():
         pts = _sample_spec(spec)
         idx = rng.choice(len(pts), size=min(n, len(pts)), replace=False)
-        xs, ys = pitch_to_equirect(pts[idx, 0], pts[idx, 1], {"P": P, "rvec": rv}, W, H, span)
+        xs, ys = pitch_to_equirect(pts[idx, 0], pts[idx, 1], {"P": P, "rvec": rv},
+                                   W, H, span, span * H / W)
         pl = [[float(np.ravel(xs)[i] + rng.normal(0, noise)),
                float(np.ravel(ys)[i] + rng.normal(0, noise))]
               for i in range(len(np.ravel(xs)))

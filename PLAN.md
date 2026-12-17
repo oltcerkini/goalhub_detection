@@ -51,8 +51,13 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
    (boxes 0.94/0.95, n=300). Snap UI hint added. **Auto-propose curves (zero-click):
    trialled and NEGATIVE** (`scripts/exp_auto_propose.py`) — photometric global fit
    collapses into degenerate compressed-pitch poses; traced+auto-snap stays the
-   method. Next calibration ideas: DP/snake auto-trace of painted curves → existing
-   solver; snap UI preview.
+   method. **Solver fix shipped (12-17): uniform equirect density** (vspan =
+   span·H/W, median-based candidate selection) — 5/7 saved traces better paint
+   coverage, 1 invalid→valid; goal regression with new cal: GOAL left t=1284.59
+   trusted. Open: boundary-only traces under-determine the mid/far field (painted
+   far touchline ~20–25 px off, circle ~60 px high) — interior landmarks (centre
+   circle) are the lever; auto-circle detection works but doesn't feed the solve
+   (`scripts/exp_snap_circle.py`). Next ideas: DP/snake auto-trace; snap UI preview.
 
 **12-17 — auto-snap robustness + UI hint (validated):**
 - `scripts/_snap_robust.py` (jittered trace σ4/drift3, σ8/drift5; solve raw vs snapped):
@@ -75,14 +80,31 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
   and far touchline are visibly off the white paint → room for improvement, but not via
   raw photometric fitting. Future idea: DP/snake extraction of the painted curves, then
   the existing trace solver.
-- **Calibration-accuracy finding (open):** on the Barca 85s snapped trace the solver
-  drops `touchline_far` as mistraced: the fitted model puts the far touchline at
-  y≈698 vs the painted/traced line at y≈741 (44 px), and the projected centre circle is
-  ~40% too wide / ~65 px too high, while halfway and near touchline fit (2 px).
-  Pitch-dim sweep L∈{100,105,110} × W∈{60..70} (18 solves) does not reconcile it —
-  far line only reaches y≈700–716, and only L=100/W=70 keeps the label (still 26 px off).
-  Likely an equirect-model vs camera mismatch or trace inconsistency; goal detection is
-  unaffected (goal box is anchored to the traced goal frames, validated t=1284.35).
+- **Calibration-accuracy finding → root cause + fix (uniform equirect density):**
+  the trace-only fit was under-determined in depth; fitting vspan freely let it drift
+  to a distorted local minimum (vspan 51° instead of the uniform-equirect 69–70°).
+  Evidence: an equirect frame (cropped or not) has equal angular resolution on both
+  axes → vspan = span·H/W; the independent interior-point refit (`_calib_refit2.json`)
+  landed at ratio 0.46 ≈ uniform; synthetic self-test passes with the constraint.
+  **Shipped:** `fit_pixel(..., uniform_density=True)` fits 7 params (span, vspan
+  derived) and selects candidates by median (the old 90% trim could win by abandoning
+  a whole curve); `calibration_from_traces` defaults `uniform_density` true (opt-out
+  flag in the trace JSON). Cross-clip test on 7 saved real traces: paint coverage
+  better on 5/7 (mean 0.203 vs 0.183), 1 trace invalid→valid (7ea9a142), and the free
+  fit produced an absurd vspan 188° on 79b2404f; worse on 2 (7d1b8b0b 0.244 vs 0.314,
+  78c3926d 0.136 vs 0.155). Goal regression with the new Barca snap-solve calibration
+  (span 148.7 / vspan 69.3): **GOAL left t=1284.59s trusted** (boxes 0.94/0.95,
+  n=300; lock-on seed unchanged). Tests: test_metric_roi, test_goal_detect,
+  test_goal_anchor, test_trace_roi ALL PASS.
+- **Residual open:** the painted far touchline is still ~20–25 px off (dropped as
+  mistraced) and the projected centre circle sits ~60 px above the painted one — the
+  boundary-only trace doesn't pin the mid/far field (manual interior-point refit
+  matches paint: far 744 vs 741, circle within ~10 px). Pitch-dim sweep and a cubic
+  vertical-distortion fit don't reconcile it under equirect. Auto-detecting the
+  painted circle works (`scripts/exp_snap_circle.py`: translate+scale grid search on
+  the paint map, dy=+50, s=1.09) but feeding it back into fit_pixel does not move the
+  solve (stays 30–45 px off the circle) → not adopted; the trace UI hint "centre
+  circle helps most" is still the effective lever.
 
 **12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped
