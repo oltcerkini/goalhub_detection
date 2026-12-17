@@ -54,10 +54,11 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
    method. **Solver fix shipped (12-17): uniform equirect density** (vspan =
    span·H/W, median-based candidate selection) — 5/7 saved traces better paint
    coverage, 1 invalid→valid; goal regression with new cal: GOAL left t=1284.59
-   trusted. Open: boundary-only traces under-determine the mid/far field (painted
-   far touchline ~20–25 px off, circle ~60 px high) — interior landmarks (centre
-   circle) are the lever; auto-circle detection works but doesn't feed the solve
-   (`scripts/exp_snap_circle.py`). Next ideas: DP/snake auto-trace; snap UI preview.
+   trusted. Open: painted interior vs boundary features conflict by tens of px under
+   the equirect model (far line ~20–35 px off, circle ~60 px high); interior refits
+   match the circle but break the near touchline (auto-refit 103 px, manual refit2
+   ~730 px — it wasn't a valid calibration) → not adopted; trace solve's compromise
+   kept. Next ideas: DP/snake auto-trace; snap UI preview.
 
 **12-17 — auto-snap robustness + UI hint (validated):**
 - `scripts/_snap_robust.py` (jittered trace σ4/drift3, σ8/drift5; solve raw vs snapped):
@@ -96,15 +97,19 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
   (span 148.7 / vspan 69.3): **GOAL left t=1284.59s trusted** (boxes 0.94/0.95,
   n=300; lock-on seed unchanged). Tests: test_metric_roi, test_goal_detect,
   test_goal_anchor, test_trace_roi ALL PASS.
-- **Residual open:** the painted far touchline is still ~20–25 px off (dropped as
-  mistraced) and the projected centre circle sits ~60 px above the painted one — the
-  boundary-only trace doesn't pin the mid/far field (manual interior-point refit
-  matches paint: far 744 vs 741, circle within ~10 px). Pitch-dim sweep and a cubic
-  vertical-distortion fit don't reconcile it under equirect. Auto-detecting the
-  painted circle works (`scripts/exp_snap_circle.py`: translate+scale grid search on
-  the paint map, dy=+50, s=1.09) but feeding it back into fit_pixel does not move the
-  solve (stays 30–45 px off the circle) → not adopted; the trace UI hint "centre
-  circle helps most" is still the effective lever.
+- **Residual open (paint inconsistency):** the painted far touchline is ~20–35 px
+  off the equirect-rectangle model and the projected centre circle sits ~60 px above
+  the painted one. Pitch-dim sweep, cubic vertical-distortion fit, and interior-point
+  refits do not reconcile it — the painted interior and boundary features conflict by
+  tens of px under the equirect model. **Correction:** the manual interior refit
+  (`_calib_refit2.json`) matches the circle/far line (744 vs 741) but breaks the near
+  touchline by ~730 px and tilts the halfway → not a valid calibration (explains why
+  swapping it in broke goal detection). Auto-refit (`scripts/exp_auto_refit.py`) same
+  failure (interior 0.9 px, near touchline 103 px off) → not adopted. Auto circle
+  detection itself works (`scripts/exp_snap_circle.py`, translate+scale grid on the
+  paint map). The trace solve's compromise (near 8.8, goals 4.3/4.4, halfway 1.8 px,
+  far 34 px) is the honest balance until a better projection model or cleaner paint
+  evidence exists.
 
 **12-14:** ported the drone-era guided-zoom ball re-detection
 (open-play coverage 35→41/50, median 2.4→2.1 px; goal still 9/9; safe on VR180) and shipped

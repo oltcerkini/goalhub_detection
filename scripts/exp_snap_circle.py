@@ -26,6 +26,7 @@ import numpy as np
 sys.path.insert(0, "calib")
 from auto_snap import _pitch_mask, white_line_score, _sample          # noqa: E402
 from calib_overlay import geometry_polylines                           # noqa: E402
+from spherical_calib import pitch_to_equirect                          # noqa: E402
 
 
 def detect_circle(cal, img, scale_range=(0.88, 1.13, 0.03),
@@ -33,7 +34,12 @@ def detect_circle(cal, img, scale_range=(0.88, 1.13, 0.03),
     """Translate/scale the projected model circle onto the paint map."""
     wmap = white_line_score(img, _pitch_mask(img))
     pts = np.array(geometry_polylines(cal, n=160)["centre_circle"], float)
-    cx, cy = pts[:, 0].mean(), pts[:, 1].mean()
+    W, H = int(cal["image_size"][0]), int(cal["image_size"][1])
+    pose = {"P": cal["camera_pose"]["position_m"],
+            "rvec": cal["camera_pose"]["rotation_vector"]}
+    ex0, ey0 = pitch_to_equirect(np.array([0.0]), np.array([0.0]), pose,
+                                 W, H, float(cal["span_deg"]), float(cal["vspan_deg"]))
+    cx, cy = float(np.ravel(ex0)[0]), float(np.ravel(ey0)[0])
     rel = pts - np.array([cx, cy])
     best = (-1.0, None)
     for s in np.arange(*scale_range):
