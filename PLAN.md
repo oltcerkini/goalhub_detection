@@ -15,9 +15,298 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
 - I don't move on claiming success without a measurement.
 - If you ever feel lost: just read the **Current step** line and the **Needs you** section.
 
+## ARCHITECT PLAN — 2026-12-20 (user reset: accuracy first, many layers)
+
+**Standing rules now (memory `feedback_architect_mode.md`):** think like an architect on
+every step (compare best ways, then build); use ALL skills, subagents, web search,
+GitHub repos, public datasets, papers in EVERY step; build **complementary layers**,
+not one fragile one; **no "yes" without a shipped+measured result**; **ask the user
+when anything is unclear**.
+
+**User says is wrong (PASC frame 669 s verified):** far players (~10–25 px) missed;
+seated spectators / sideline people / assistant ref boxed as players; jersey colours
+don't identify teams (red vs dark-blue mixed); ball detected less than drone era.
+Earlier agreed ideas never built: motion tracking as calibration alternative, jersey
+colour + 11/team/1-GK math, second verification layer, zoomed broadcast-style moving
+camera, per-feature fine-tunes.
+
+**Layered architecture (independent, additive):**
+1. **Camera-motion layer (no calibration):** per-frame rotation/background homography
+   from optical flow (RANSAC). Gives stabilization, motion-compensated tracking, and a
+   zero-trace play-region mask (static seated people vs moving players).
+2. **Detection layer, zoomed broadcast-style:** follow-cam crop rendered at
+   broadcast-like FOV; run player+ball detection on the zoomed view (far players 2–4×
+   bigger, ball broadcast-sized), not only the full 2400×1600 frame.
+3. **Team identity layer:** torso-patch colour model per track → 2 outfield kits + GK +
+   ref (hue rule) → enforce football math (≤11/team incl 1 GK, ≤22 on pitch, GKs
+   different kit, referees separate); spectators must not vote. New PASC team GT set.
+4. **Verification layer (second layer done right):** independent per-track check —
+   motion + appearance/template consistency, jersey plausibility, geometry; zoomed
+   re-detect/embedding confirm. The earlier negative only tested same-model crop
+   re-detect.
+5. **Per-feature fine-tuning:** player (PASC domain, far-small players, off-pitch
+   people as negatives), ball (zoomed/broadcast domain), team/role. Measured on human
+   GT before adoption; never downgrade baselines.
+6. **Calibration stays for metres/goals but is no longer the gate** — motion + zoomed
+   detection + team math must work without it (PASC has no trace yet).
+
+**GT sets first (small, ~15–20 frames):** PASC 664–678 s all-player boxes (pitch vs
+off-pitch), team colour GT (A/B/GK/ref), ball pass GT. Barca team_eval = regression.
+
+**Order:** (1) build GT + measure current pipeline on PASC precisely; (2) research in
+parallel (motion tracking, jersey/team math, zoomed broadcast detection, verification,
+fine-tune recipes); (3) ship layer by layer with A/B measurements.
+
+## 2026-12-20 progress — layers A/B/C shipped (measured)
+
+Diagnosis (PASC 664–678 s): far players ~10–30 px missed; seated spectators /
+sideline staff boxed; team labels mixed white↔dark kits (confirmed in torso crops:
+white L≈130–212, dark L≈33–80, yet both Teams mixed due to early cluster lock-in +
+BGR+contrast feature; old classifier PASC replay scored 0.36 vs pseudo-GT);
+ball sparse at full-frame scale.
+
+**Layer A — zoomed play-view pass (`vr180_pipeline.py`, `PLAY_ZOOM_*`, default ON).**
+A 42° FOV 1280×720 perspective crop aimed at the play (ball if recent, else player
+centroid; eased camera pose), player_model@1280 + ball_model run on the crop,
+boxes mapped back to equirect px (`_zoom_view_map_box`), merged with the wide tiles
+(zoom wins on duplicates, `_same_center`). Team-colour samples also taken from the
+zoom view when the player is in it. Measured PASC 24f A/B: players/frame 35.8→39.2,
+ball trail 7→18; far players boxed; ball on zoom view conf 0.87 vs sparse at wide.
+Flags: `--no-zoom-play`, env `GH_PLAY_ZOOM=0`, `GH_PLAY_ZOOM_FOV`.
+Research basis: 1280x720 @ 35–40° beats rendering 1920 then downscaling; crop-trained
+model matters (next fine-tune); SAHI/cascade evidence.
+
+**Layer B — team classifier rewritten (`team_classifier.py`).**
+Feature = [Lab L, 1.5a, 1.5b (median, turf+skin+shadow-masked torso), gamma-BGR mean
+(green-only mask)] per sample; per-track median; KMeans(2) + outlier reject
+(dist > max(20, 0.65·sep) → Other) + refit on inliers; hue rule for refs/GKs
+(green-only medians, 60% consistency); `other_common` if ≥50% loose Other hue;
+locks only after 2nd global cluster; hysteresis removed (kept early errors sticky;
+0.827→0.800). Validation replay (same harness, from video): Barca 75 GT tracks —
+old 61/75 (team 44/54, other 17/21), new 61/75 (team 45/54, other 16/21); PASC
+61-track pseudo-GT — old 22/61, new 49/61 (real flips: 1; rest are Other on
+refs/flags flagged as Other — correct in fact). Harness: `scripts/exp_team_features.py`
+(cached features, `out/_team_feat_cache.pkl`), `scripts/exp_new_team_barca.py`,
+`scripts/exp_pasc_team_replay.py`, `scripts/exp_pasc_teams.py` (torso sheet).
+
+**Layer C — motion layer (`motion_layer.py`, default ON, `--no-motion-filter`).**
+GMC homography (goodFeaturesToTrack + LK + RANSAC) warps prev→cur; per-track
+`diff` = moved-pixel fraction in body box, `speed` = camera-compensated ground-point
+speed (median ~0.5 s back vs now); static = both low (large boxes trust diff);
+`static_confirmed` = static ≥70% over history AND never moved fast. Pipeline drops a
+static_confirmed track when its ground point is > 0.125·W (300 px) from any recent
+moving-player ground point. Measured PASC: seated left-edge people static sf 0.65–0.75
+at distance 390–460 px; moving players 17–160 px/s vs static ~0–3 px/s. Motion-based
+`play_hull` exists in the module too. Next: validate the filter visually on the full
+window, check ball/players regression, then Layer D (second-layer verification) and
+Layer E (crop-domain fine-tune of player/ball models). Full-window run
+`out/_pasc_play2.*` (zoom+new teams, WITHOUT motion filter) in progress.
+
+**12-20 later fixes (measured while validating):**
+- **Lock release rule:** PASC track-id switches (a track that was a dark player early
+  and a white one later) had been locked by early unanimous votes; locks now release
+  when the track's own feature clearly belongs to the other cluster (d_new < 0.5·d_lk).
+  PASC replay labels flipped correctly (t10/59/70/55 → white team); Barca regression
+  62/75 = 0.827 (old 0.813). Test updated (test_team_stability).
+- **Zoom-view ball conf inflation:** zoom-view ball detections read 0.7–0.8 on white
+  shirts/socks at the far sideline and bypass the trail's movement check → trail
+  parked on a static white person (PASC 420f run: 324 pts but 250 near-static steps).
+  Fix: zoom-view ball conf × 0.5 (PLAY_ZOOM_BALL_CONF_SCALE) → back to wide-pass
+  range so static zoom detections still need motion.
+- **Motion filter tuning:** large boxes (h≥60) trust frame diff only for both static
+  and ever-moved (ground-point jitter spiked speed); ever-move speed 12→25 px/s;
+  play points only from clearly moving tracks (speed≥8 or diff≥0.15). Offline
+  val150 check: drops 2.0% of dets, exactly the seated bottom-left (-8,1538) and
+  left-edge (1,1001) people.
+- **Layer D seed shipped:** dual-pass agreement flag (`agree`, wide×zoom) is
+  recorded per detection and propagated as `agreement` per track/player record.
+- **Barca goal regression with all new layers ON — PASS:** `out/_reg_goal_zoom.json`
+  (300f @1274, calib `out/_calib_v2_anchor.json` + trace `out/_snap_trace.json`):
+  GOAL left t=1284.35 trusted (anchors 0.94/0.59, 0.95/0.62), 1 shot left t=1284.26
+  (274 px/s) → goal; 300f in 469 s. No regression vs baseline (1284.35–1284.59).
+- **Play-view ball injection gated OFF by default (`GH_PLAY_ZOOM_BALL=1` enables):**
+  trail after the conf-scale fix still mixed (old 92 pts/45 conf≥0.3 in 668–673 s;
+  play-view 119/103 but crops show white-shirt/sock hits at 20115/20065). Ball stays
+  on the validated wide-pass + guided-zoom path; the ball layer needs a dedicated
+  rebuild (crop-domain ball fine-tune, motion-gated association, static-white veto).
+- Runs: `out/_pasc_play2.*` (420f zoom+new teams, no motion filter): players/frame
+  35.5→41.2, `out/_val150.*` (668–673 s all layers before motion tuning + with
+  play-ball ON), `out/_val150b.*` (defaults: zoom+motion ON, play-ball OFF):
+  players/frame 40.3, ball trail 83 (63 conf≥0.3) vs old 92/45 same window,
+  bottom-left seated boxes 139→38.
+- **Layer E research (12-20):** Ultralytics fine-tuning guide — small objects:
+  imgsz 1280, scale 0.2–0.3 (not 0.5), mosaic 0.6–0.8, close_mosaic ~20,
+  mixup 0, lr0 5e-4–1e-3; background/negatives 5–8% (~10–15% ball), >30–50% hurts
+  recall; teacher pseudo-label conf ≥0.5 helps noise; per-feature fine-tune
+  recipe for 12 GB: yolo26l, batch 3-4, AdamW. Commercial-friendly extras:
+  roboflow football-players-detection (CC BY 4.0), keremberke football-object-
+  detection; avoid SoccerNet (NDA), SportsMOT/CrowdHuman (NC). Ultralytics native
+  KD `distill_model=` exists (same family). **ft3 built**:
+  `ft_vr180_player_extract3.py` — calibrated Barca clip, 42° 1280×720 crops aimed
+  at deterministic random interior points of the traced pitch, teacher yolo26l.pt
+  @1920 on the CROP, trace-ROI drops bystanders (=hard negatives), negatives:
+  off-pitch-only crops (every 2nd) + sparse turf (1/12); ft2 tiles copied in so
+  the wide-tile pass is not forgotten. `ft_vr180_player_train.py` gained
+  augmentation args. Next: train r4 from yolo26l_vr180.pt, eval crop-val
+  (`--include BarcaZ`), tile regression (`--exclude BarcaZ`), PASC + goal check.
+
+**12-21 — player r4 (crop-domain fine-tune) PROMOTED to `yolo26l_vr180.pt`.**
+`datasets/vr180_player_ft3`: 6,576 train (1,802 crops [460 neg] + 4,774 ft2
+tiles) / 1,114 val (294 crops + 820 tiles); teacher yolo26l.pt@1920 on 42° crops,
+trace-ROI drops bystanders. r4 trained from `yolo26l_vr180.pt` (r3 saved as
+`yolo26l_vr180_r3.pt`), 15 ep, imgsz 1280, batch 3, lr0 .0008, mosaic .6,
+close_mosaic 3, scale .25, translate .1, degrees 2, 2h; mAP50 .854 / mAP50-95
+.700 (trainer val; r3 .838/.694). Head-to-head @1280/conf .25 (teacher labels):
+crop-val (294) old P .768 R .900 F1 .829 → r4 P .825 R .924 F1 **.872** (neg
+crops FPs 12→7); tile-val (820) old .800 → r4 .799 (parity: P up, R −.009).
+Real footage: PASC 668–673 s players/frame 40.3 = 40.3, team tracks 72→65,
+ball trail 83 unchanged; Barca goal regression 300f: GOAL left t=1284.35 trusted
++ shot 1284.26→goal (identical). Keep `--player-model` option; old r3 backed up.
+
+**12-21 — ball crop-domain dataset built (`datasets/ball_crop_ft`,
+`ft_vr180_ball_extract_crop.py`):** 285 crops (230 pos from validated trails:
+Barca goal lock-on 185 + PASC pass 45; 55 teacher-FP hard negatives). Small —
+augment with pasted ball patches before fine-tuning; ball model is shared by the
+wide pass and the play-view pass, so any fine-tune must not regress the wide
+trail (PASC val150 + Barca goal as regression).
+
+**12-21 — ball crop fine-tune `ball_detector_yolo26m_1280_crop.pt` → MIXED /
+NOT ADOPTED.** `scripts/aug_ball_crop.py` added 900 synthetic pasted-ball crops
+(pitch band, circular feather). Trained from `ball_detector_yolo26m_1280.pt`:
+batch 8 thrashed the 12 GB GPU (8-12 s/it); batch 3, 30 ep ≈ 33 min, mAP50 .556.
+Crop-val (43 crops, teacher-derived labels): baseline P .33 R .09 F1 .14, 15 FP
+on 9 neg crops → crop model P .94 R .44 F1 .60, 0 FP on neg. BUT:
+- as the shared wide model: PASC val150 trail conf>=0.5 51→0 (high-conf
+  detections vanish on tiny full-frame balls); Barca goal content trail 298 pts
+  parked on a static white object at conf 0.65-0.82 (movement check bypassed at
+  high conf); old zoomed-patch Route A eval 11/12→7/12. → rejected as BALL_MODEL.
+- as a dedicated play-view ball model (`PLAY_ZOOM_BALL_MODEL`, env-gated
+  GH_PLAY_ZOOM_BALL=1): PASC val150 ball trail identical to baseline (83 pts,
+  63/51 conf) — the crop model rarely fires on the real ball in the play view
+  (0 dets at fidx 20045 where the ball is known in view; recall .44).
+Conclusion: baseline ball path stays; ball needs a different approach than a
+small crop-domain fine-tune on ~230 auto-labels. `--ball-model` CLI arg added to
+the pipeline for future A/B tests; crop model + dataset kept as artifacts.
+
+**12-21 — ball layer rebuild (research → heatmap fine-tune route, in progress).**
+Research (2 agents): WASB-SBDT (NTT, MIT) = HRNet heatmap trajectory net (3 frames
+288×512 → 3 heatmaps, QFL, soccer pretrained), WASB-SBDT-FPFilter fork adds ResNet
+patch classifier; TrackNetV3 needs static cam; reco dual-fisheye repo confirms
+<12 px balls mostly missed; recommended: candidate patch classifier + motion prior
++ WASB fine-tune.
+Tried: (a) candidate patch classifier (`scripts/mine_ball_patches.py` → 75 pos /
+282 neg play-view patches; `scripts/train_ball_patch_clf.py`): cross-clip AUC
+PASC→Barca 0.99 but Barca→PASC 0.45 (too few patches, one-scene positives) →
+parked. (b) WASB soccer weights zero-shot on our play-view crops: median error
+376 px, ≤20 px hits 2–9 % → useless without fine-tune. (c) WASB fine-tune on
+Barca real GT only (185 frames): cross-clip PASC ≤20 px 6.7 % → overfits, needs
+diverse scenes.
+Building WASB play-view training data (`datasets/wasb_playview`,
+`scripts/build_wasb_data.py`): real follow-cam sequences — barca_goal 300f (185
+ball GT in view), pasc_pass 420f (45 GT); 18 synthetic background sequences from
+all 9 clips (`scripts/render_bg_sequences.py`, 2×200f each, turf-centroid pose);
+`scripts/synth_wasb_balls.py` pastes real ball patches along smooth trajectories
+(motion blur, feather) → synthetic GT every frame. Trainer
+`scripts/train_wasb_playview.py` (repo HRNet + QFL + AMP, cross-clip val on
+pasc_pass; synthetic stride 2). Next: train on Barca+synthetic → val PASC GT;
+then on all data; validate deploy path on the pipeline (play-view ball pass).
+
+**12-21 ball layer — WASB fine-tune NEGATIVE; label drift found.**
+WASB fine-tuned (Barca 185 real + 60 synthetic seqs) reached train loss ~0
+(train samples predicted within 1 px) but cross-clip val on PASC GT ≤20 px
+0 % — AND visual check showed the PASC "trail GT" itself is 20–40 px off the
+visibly clear ball in the play-view crops (old trail drift), so both the earlier
+crop-ball fine-tune labels and the WASB val were poisoned by shifted labels.
+Baseline ball engine on play-view frames: 2–5 dets/frame (conf 0.08), mostly
+white socks/shoes, real ball sometimes at 0.2–0.9.
+Fix started: `annotation_ball_pv/` = 16-frame play-view click-ball sheet (user
+clicks when back; annotate.html, manifest has src_idx/times) → `scripts/eval_ball_pv.py`
+compares baseline/crop/crop2/WASB/bright-blob against the clicked GT.
+Rebuilt ball crop dataset with blob-snapped labels (`datasets/ball_crop_ft2`:
+210/230 positives snapped to the bright ball blob within ±30 px, 10 px min box)
+→ training `vr180_ball_crop2` (`ball_detector_yolo26m_1280_crop2.pt`).
+
+**12-21 — human-clicked ball GT evaluation (the truth) → play-view ball works!**
+The user's earlier click JSONs (`annotation_goals` 9 clicks, `annotation_routeA`
+12 clicks, Barca goal window, 4K frame px) mapped to content px (minus region
+[226,287,3394,1602]) and play-view px (recomputed barca_goal follow-cam pose,
+`scripts/eval_ball_human_gt.py`); pose mapping visually verified — circles sit on
+the ball (ball in play view at the far goal is only ~10 px, not 15–25).
+13 clicks in the rendered window — **play-view px distances**:
+  baseline wide engine  median 188 px, ≤10 px 0.31
+  crop2 (snapped labels) median **8.5 px**, ≤10 px **0.69**, ≤25 px 0.77
+  WASB play-view model   median **7.3 px**, ≤10 px **0.62**, ≤25 px 0.69
+  pipeline trail/lockon (content px) median 10.9 px, ≤10 0.46, ≤25 0.77
+So both the snapped-label YOLO crop model and the WASB fine-tune DO find the real
+ball — the earlier failed numbers came from the drifted PASC trail used as GT.
+Play-view ball model now prefers `crop2` (`PLAY_ZOOM_BALL_MODEL`); pipeline test
+`out/_val150_pb2.json` (GH_PLAY_ZOOM_BALL=1, PASC 150f) + `out/_reg_goal_pb2.json`
+(Barca goal 300f) running. Note WASB also usable as play-view heatmap candidate.
+
+**12-21 — play-view ball (crop2) PROMOTED to default (GH_PLAY_ZOOM_BALL=1).**
+Pipeline with crop2 play-view ball: PASC val150 ball trail 83→104 frames
+(conf>=0.3 57, >=0.5 42), smooth real-pass trajectory x 689→1526 (old stalled at
+1139), crops visually on the ball at 20080/20100/20120 where old missed/empty;
+Barca goal regression: GOAL left 1284.35 trusted + shot 1284.26→goal (unchanged).
+`GH_PLAY_ZOOM_BALL=0` restores old wide-only behaviour. Still open for PASC:
+honest click-GT (annotation_ball_pv pending); WASB play-view model (7.3 px on
+human GT) could be added as an ensemble/backup candidate.
+
+**12-21 — PASC play-view click GT (5 clicks; ball visible only there) +
+bright-blob candidates.** `annotation_ball_pv/ball_gt (2).json`: clicked frames
+only src 95/120/145/170/195 (t 667.2–670.5 s); rest none. Play-view px:
+baseline engine med 401 px (≤10 .20); crop2 med 999 (≤10 .20); WASB med 437
+(≤10 .40); **bright-blob candidates (V>150, S<110, area 12–1500) med 4.6 px
+(≤10 .80, ≤25 1.0)**. Equirect trail vs clicks: old wide trail med 357 px →
+crop2 play-view trail med 38.9 px (≤10 .40). Visual check: clicks on white blobs
+at players' feet; crop2/trail hit ~2/5, baseline 0/5. Added bright-blob
+candidates to the play-view ball pass (`PLAY_ZOOM_BLOB_ENABLED` default 1,
+conf 0.12, same ROI + player-body filters) → test `_val150_pb3` + `_reg_goal_pb3`.
+**Result: blob candidates NEGATIVE in the tracker** — PASC trail 104→145 pts but
+conf≥0.5 42→1, near-static steps 37→53; click-GT trail median 39→178 px (drifted
+onto white shirts at 20040/20170); Barca goal unchanged. Reverted to env-gated
+OFF; shipped config = crop2 play-view ball only (pb2).
+
+**12-21 — WASB heatmap added as 2nd play-view ball candidate (GH_PLAY_WASB=1
+default; `wasb_playview.pt` loaded lazily, 3-frame play-view stack).** PASC
+val150: trail 104→134 pts, conf≥0.3 57→120, conf≥0.5 42→57, x 689→1672 (was
+1526), near-static 37→31/133; click-GT distance unchanged (38.9 px, ≤25 .40);
+Barca goal regression unchanged (GOAL 1284.35 + shot 1284.26→goal). Crop checks:
+20040 now on the ball (was off), 20080/20120 ✓, but new sock-ish FP at 20160 and
+unclear 20145 → net positive coverage/confidence, some FP risk. Env
+GH_PLAY_WASB=0 disables.
+
+**12-20 user additions:** team colour must come from the **jersey TOP only** (never
+shorts/socks) → `TeamClassifier` torso band (0.15, 0.55) → **(0.15, 0.50)**.
+Band sweep (`scripts/exp_jersey_band.py`, 6 bands × 2 passes): Barca GT + PASC
+pseudo-GT; e.g. (0.15,0.50) Barca 0.813 team 45/54 other 16/21, PASC 0.745;
+(0.15,0.55) 0.827/0.755; tight (0.14,0.46) Barca 0.747 / PASC 0.812 (PASC likes
+tighter, Barca a bit larger). Ship 0.50 = shirt only; replay 0.800 (1 track vs
+0.813 at 0.55 — accepted per user rule). **Product must work on ANY uploaded
+football clip** (any kit colours, day/night, dry/green grass, 7v7–11v11, any
+camera) — no per-clip constants; validate defaults across clips. **Every session:
+research web/GitHub + fine-tune per feature (ball, players, teams, roles…).**
+
 ## Current step
 
-**RESUME HERE (say "continue"):** updated **2026-12-16 (end of day)**. Ball + goal + teams
+**RESUME HERE (say "continue"):** updated **2026-12-20** — architect plan above;
+layers A/B/C progress block above.
+**MAIN TEST CLIP = PASC U11 Red Dragons vs Deep Run Valley [M_9XLrqoXdM]**
+(Barca = calibrated regression clip). State 12-19: team classifier fixed for non-Barca
+footage (dry-grass turf mask, common-hue = team kit); **player fine-tune r3 promoted**
+(`yolo26l_vr180.pt` = corrected-label + calibrated-domain model; cleaned Barca-val F1
+.60→.89, bystander FPs 1674→3, goal still confirmed 1284.59); team-lock + cap-flicker
+fix; second-layer detection NEGATIVE (not wired); PASC 664–678 s run
+(`out/_pasc_play.*`): 35.5 players/frame incl. sideline people, teams 13A/14B, ball
+pass tracked 668.2→676.7 s.
+Updated **2026-12-19** — see the dated 12-18/12-19
+blocks below. **MAIN TEST CLIP = PASC U11 Red Dragons vs Deep Run Valley [M_9XLrqoXdM]**
+(Barca = calibrated regression clip). Latest: team classifier fixed for non-Barca footage
+(dry-grass turf mask, common-hue = team kit); **player fine-tune r3 promoted**
+(`yolo26l_vr180.pt` = corrected-label + calibrated-domain model; cleaned Barca-val F1
+.60→.89, bystander FPs 1674→3, goal still confirmed 1284.59); team-lock + cap-flicker fix;
+second-layer detection NEGATIVE (not wired).
+Earlier: 2026-12-16 — ball + goal + teams
 + off-pitch all working. Everything done 12-16, in order:
 1. Zoom-first ball: validated → **no gain, stays env-gated OFF**.
 2. Follow-cam pitch aim now vspan-aware.
@@ -61,6 +350,115 @@ Upload a 180° match video → the app finds **players + ball** → positions/di
    kept. **12-17 late shipped:** GK→team attribution (`gk_teams`) + shot events
    (`shot_events`, 1 shot left t=1284.36 → goal 1284.59; 0 false). Next: DP/snake
    auto-trace; snap UI preview.
+
+**12-19 night — PASC playing window 664–678 s: players + ball (main clip, no calibration).**
+- Action found by scanning ball candidates: a ~8 s pass at t≈667.5–675.5 s near the
+  halfway line (ball trail x 648→1918; the other "candidates" were a static white object
+  at (1073,1140), heads, corner flags, clouds). Ran the full pipeline on 664–678 s
+  (420 frames, 29.97 fps): `out/_pasc_play.mp4` (annotated), `out/_pasc_play_follow.mp4`
+  (clean follow-cam, ball clearly visible), `out/_pasc_play.json`.
+- Results: 35.5 players/frame (65 tracks); ball trail 143 pts, pass tracked 668.2→676.7 s,
+  45 pts conf ≥0.3 (drawn), 25 ≥0.5, peak 0.81; marker verified on the ball inside a
+  player's feet crop. Teams: Team A 27 / Team B 36 tracks, 0 Other.
+- Fixes shipped this window: cap ≤10/team now applies only when a calibration is valid
+  (`metric.valid`; without it the cap greyed 45% of PASC players — Unknown 6706→644);
+  team classifier: dry-grass turf mask + "common hue = team kit" (>25% share; releases
+  Other locks) — PASC cluster 7A/5B/17 Other → 13A/14B/0 Other; Sports clip 8A/7B/0.
+  Barca team_eval still 0.893; tests pass (yellow-team test added).
+- Known gaps on PASC: no calibration yet → no metres/goals and no ROI → sideline/staff
+  people still boxed (assistant referee with flag bottom-right, seated people at the
+  bottom corners, people past the left/right white lines) + 1 duplicate track on the
+  near-camera referee; auto pitch-ROI from white paint tried → lines too faint on dry
+  grass (only goal box detected), not adopted. Far adjacent players' boxes overlap —
+  do NOT merge by IoU (checked: two different people). Next: trace/calibration for PASC.
+
+**12-19 — PASC Deep Run Valley is the MAIN test clip; team classifier fixed for non-Barca.**
+- User: stop defaulting to Barca; PASC U11 Red Dragons vs Deep Run Valley
+  (`assets/yt_downloads/... [M_9XLrqoXdM].mkv`, dual-fisheye 4K → 2400x1600) is clearer —
+  now the main clip (Barca stays the calibrated regression clip). Also checked:
+  Sports Football Viewpt Nano (dusk 7-a-side, yellow kit), PASC Nether/Skyline, PASC U12
+  Henlopen (all dual-fisheye). None have a calibration yet → no pitch_m/goal until a trace
+  is made in the app.
+- Team classifier bugs found on these clips (all fixed in `team_classifier.py`):
+  (a) dormant brown grass (hue ~23, s~119) was NOT masked → torso samples read "yellow"
+  → referee-hue rule marked 30/41 PASC tracks Other; fix `_turf_mask` = green band OR
+  dry-turf dominance (g≥b+8 & r≥b+2 & s>55 & 75<v<190 — the v<190 bound keeps bright
+  yellow ref/keeper kits). (b) a real yellow TEAM kit (Sports clip) also hit the Other
+  rule → if >25% of tracks share the Other-hue it is treated as a team kit
+  (`_other_common`), including releasing earlier Other vote-locks. (c) team-cap tie-break
+  already fixed 12-18.
+- Measured: PASC 40f @30s (no calib, no ball): cluster 7A/5B/17 Other → **13A/14B/0 Other**;
+  Sports re-sim 4A/5B/10+ Other → **8A/7B/0 Other**; Barca `team_eval.py` still 0.893;
+  tests pass (yellow-team test added). Still open on PASC: edge/near-camera people boxed
+  (no ROI/calibration), far tiny players 10-20 px (team sampling marginal), no calibration.
+
+**12-18 — player fine-tune r3 on corrected labels + calibrated tile domain (promoted).**
+- Root cause found: the first distillation (`datasets/vr180_player_ft`) (a) rendered
+  tiles with span=180 / aspect-auto vspan (84.6°) while the pipeline runs the
+  calibration spans (148.68 / 69.33) → the old `yolo26l_vr180.pt` was out-of-domain
+  at inference, and (b) inherited COCO-teacher bystander labels as `player`.
+- New extractor `ft_vr180_player_extract2.py` (calibrated clip llQXdpryFjI): tiles in
+  the exact inference domain, teacher boxes filtered by the paint-snapped traced
+  pitch outline (wide auto-snap max_shift=80 → the old 12 px snap left the near
+  touchline ~30–50 px off the paint and kept bench people). 330 frames, trainer-
+  style 12 s step off the old grid → `datasets/vr180_player_ft2`: 4774 train / 820
+  val (1,255 positive + 1,379 bench/turf negative tiles from Barca; non-Barca clips
+  copied unchanged). 13,119 boxes kept, 25,524 bystander/crowd boxes dropped.
+- Trained r3 from `yolo26l.pt`, 20 ep, imgsz 1280, batch 3, workers 2, lr0 .001
+  (batch 8 thrashed the 12 GB GPU — 49 min no epoch). Best mAP50 .838 / mAP50-95
+  .694 → `yolo26l_vr180_v2.pt` (old default backed up `yolo26l_vr180_r2.pt`).
+- Eval @ pipeline setting (1280 / conf .25, IoU .5) — `scripts/eval_player_clean.py`:
+  cleaned Barca val (383 tiles): **old P .446 R .910 F1 .599, 1674 FPs on 200
+  bystander/turf tiles → new P .892 R .896 F1 .894, 3 FPs**; non-Barca (old clips)
+  val (437): old F1 .775 → new .764 (P .815, R .719). Pipeline 150f @1274: player
+  frames 4044→3799 (27.0→25.3/frame), tracks 49→46, bench crowd boxes gone except
+  one yellow-vest track on the line; ball detections 87 = unchanged. Goal window
+  300f @1274 re-validated with v2: **GOAL left t=1284.59 trusted** (box_verified,
+  trajectory) + 1 shot t=1284.36 — identical to baseline → **v2 promoted to
+  `yolo26l_vr180.pt`** (old default kept as `yolo26l_vr180_r2.pt`).
+
+**12-18 — team labels: track lock + cap-flicker fix (shipped, validated).**
+- `TeamClassifier._locked`: once a track's own live votes are decisive (2
+  unanimous, or ≥4 with ≥80% share) its label is frozen; re-clusters and stray
+  samples can no longer change it. `get_team`/`all_labels` honour it.
+- Found the real flicker source in the 150f @1274 run: the ≤10/team frame cap
+  (`frame_labels`) tied equal sample-counts by *per-frame confidence*, so tracks
+  swapped in/out of the cap every frame (Team B↔Unknown 84 transitions). Tie-break
+  is now the track id (deterministic). Also: referee role only overrides colour
+  when the track is not a confident Team A/B player (touchline winger ≠ referee).
+- Measured on the same 150f @1274 window (same flags): label changes *after* a
+  track's first label 100→16 (−84%; the rest are one-off role acquisitions); cap
+  flicker (Team↔Unknown) 84→8; `scripts/team_eval.py` unchanged 0.893 (67/75);
+  `test_team_stability.py` (+lock test) and `test_team_structure.py` (+cap
+  stability test) pass. Bench/sideline tracks are still labelled Referee by the
+  touchline positional rule — see detections note above.
+- **Next:** fine-tune the player model on corrected labels (bystanders not
+  `player`) or a track-level bystander rule; also DP/snake auto-trace.
+
+**12-18 — second-layer ("double layer") detection experiment: NEGATIVE, not wired.**
+- `second_layer.py` + `scripts/exp_second_layer.py`: for every layer-1 tile box,
+  crop a context window and re-detect at imgsz=640 (cascade / zoom-in pattern).
+  Measured on 40 held-out VR180 player tiles (teacher-distilled GT, L1 = 1280/conf
+  0.25: P .822 R .803 F1 .812): hard verification (drop unconfirmed) gives P .933
+  but R .408 → F1 .568; real players fail re-confirmation ~50% (context 2.5–4.0;
+  a 10-tile sweep got 75% acceptance only at context 6 where there is no zoom).
+  Box refinement on accepted pairs degrades IoU vs GT .941→.913 and ground-point
+  y err 2.0→2.4 px. Same-model higher-res pass (1920, conf .25) vs 1280: F1 .799 vs
+  .803 (noise; 1920/conf .1: R .895 but P .590). A zero-crop pass confirms 99% of
+  L1 boxes (same model, no FP info).
+- Root cause of the visible wrong boxes (bench/spectator people boxed at 0.97 conf):
+  the teacher-distilled player dataset (`datasets/vr180_player_ft`) inherits COCO
+  "person" labels, so bystanders on the sideline/bench are labelled `player`
+  (confirmed in val tile BarcaAcademyAust_000000_0.jpg). A person-level second
+  detector cannot reject a real person — the fix is label quality (fine-tune with
+  off-pitch people as background/negatives), plus tighter track-level off-pitch
+  rules; pixel-trace margins (0.08·bbox_h) let bench tracks at −7 px inside.
+- Research pass (repos worth adopting later): roboflow/sports (MIT, SigLIP team
+  clustering + Radar), obss/sahi (sliced inference + NMM), akhilpm/DroneDetectron2
+  (Cascaded Zoom-In), julianzu9612/RFDETR-Soccernet (HF, SoccerNet-Tracking
+  player/ref/GK/ball), mguti97/SoccerNet-v3D (YOLOv11 ball weights), AtomScott/
+  TeamTrack + SportsLabKit (team-affiliated tracking), JianglangKang/SoccerEDMF
+  (dual-model).
 
 **12-17 late — user feedback round: team-label stability + stabilizer check:**
 - Team colours were flickering: labels only changed at the 96-frame re-cluster, new/

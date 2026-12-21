@@ -46,3 +46,6 @@ ball_autolabel/
 ball_180/
 ball_mined/
 ball_goal_ft/
+
+# Third-party cloned repos (WASB-SBDT MIT) - local only
+vendor/

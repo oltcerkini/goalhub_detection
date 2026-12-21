@@ -48,6 +48,32 @@ def main():
     assert clf.get_team(2) == t_white and clf.get_team(1) == t_navy
     labs = clf.all_labels
     assert labs.get(1) == t_navy and labs.get(2) == t_white
+
+    # once a track's votes are decisive its label locks; a normal re-cluster
+    # keeps it (the lock is not a license to ignore the track's own feature —
+    # a forced centre swap, i.e. a track whose kit clearly contradicts the
+    # locked label, releases the lock and takes the fresh assignment)
+    assert clf.get_team(2) in clf._locked.values(), "track 2 should be locked"
+    # force a contradictory naming (simulates a track whose kit now clearly
+    # belongs to the other cluster): a lock must not survive a clear contradiction
+    clf._center_names = {k: ("Team B" if v == "Team A" else "Team A")
+                         for k, v in clf._center_names.items()}
+    clf.cluster()
+    assert 2 not in clf._locked, "contradicted lock should be released"
+
+    # a yellow TEAM kit (7-a-side) must be a team, not swallowed by the
+    # referee-yellow "Other" rule when the hue is common across tracks
+    YELLOW = (0, 222, 240)       # BGR
+    BLUE = (200, 80, 40)
+    yc = TeamClassifier(sample_every=1)
+    for fi in range(6):
+        for i in range(4):
+            yc.sample(frame_with(YELLOW), i, bbox, fi)
+            yc.sample(frame_with(BLUE), 10 + i, bbox, fi)
+    yc.cluster()
+    labs = [yc.get_team(t) for t in list(range(4)) + list(range(10, 14))]
+    assert "Other" not in labs, labs
+    assert len(set(labs[:4])) == 1 and len(set(labs[4:])) == 1 and labs[0] != labs[4], labs
     print("PASS: team stability")
 
 

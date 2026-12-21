@@ -95,7 +95,9 @@ def frame_labels(tracks, team_of, roles, max_outfield=10, weight=None):
         r = roles.get(tid)
         if r and r[0] == "goalkeeper":
             labels[tid] = "GK"
-        elif r and r[0] == "referee":
+        elif r and r[0] == "referee" and team_of(tid) not in ("Team A", "Team B"):
+            # an assistant referee wears a distinct (non-team) kit; a touchline
+            # winger that the colour classifier places in a team is not a referee
             labels[tid] = "Referee"
         else:
             labels[tid] = team_of(tid)
@@ -103,8 +105,11 @@ def frame_labels(tracks, team_of, roles, max_outfield=10, weight=None):
         keep = [p for p in tracks if labels.get(int(p["id"])) == team]
         if len(keep) > max_outfield:
             if weight is not None:
+                # tie-break by track id — a per-frame confidence tie-break made
+                # equal-weight tracks swap in/out of the cap every frame (the
+                # B <-> Unknown flicker)
                 keep.sort(key=lambda p: (-float(weight(int(p["id"]))),
-                                         -float(p.get("conf", 0.0))))
+                                         int(p["id"])))
             else:
                 keep.sort(key=lambda p: -float(p.get("conf", 0.0)))
             for p in keep[max_outfield:]:

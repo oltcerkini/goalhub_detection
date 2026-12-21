@@ -32,6 +32,20 @@ def main():
     assert len(team_a) == 10, len(team_a)
     assert labels[110] == labels[111] == labels[112] == "Unknown", labels
 
+    # cap with sample-count weights must not flicker: equal weights break ties
+    # by track id, so jittering confidences cannot swap who is cut
+    w = {100 + i: 5 for i in range(13)}
+    prev = None
+    for conf_shift in (0.0, 0.05, -0.03, 0.02):
+        tr = [{"id": 100 + i, "conf": 0.8 + conf_shift * (i % 2)}
+              for i in range(13)]
+        lb = frame_labels(tr, lambda t: "Team A", {}, max_outfield=10,
+                          weight=lambda t: w.get(t, 0))
+        cut = tuple(sorted(t for t, v in lb.items() if v == "Unknown"))
+        if prev is not None:
+            assert cut == prev, (cut, prev)
+        prev = cut
+
     # GK -> team attribution from pitch geometry: the team whose outfield mean
     # x is more negative defends the -x goal.
     tg = TeamStructure(pitch, min_samples=5)

@@ -23,6 +23,20 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--lr0", type=float, default=0.001)
     ap.add_argument("--name", default="vr180_player_r1")
+    ap.add_argument("--output", default="yolo26l_vr180.pt")
+    ap.add_argument("--patience", type=int, default=10)
+    ap.add_argument("--lrf", type=float, default=0.01)
+    ap.add_argument("--warmup", type=int, default=2)
+    ap.add_argument("--mosaic", type=float, default=1.0)
+    ap.add_argument("--close-mosaic", type=int, default=5)
+    ap.add_argument("--scale", type=float, default=0.5)
+    ap.add_argument("--translate", type=float, default=0.1)
+    ap.add_argument("--degrees", type=float, default=0.0)
+    ap.add_argument("--fliplr", type=float, default=0.5)
+    ap.add_argument("--hsv-h", type=float, default=0.015)
+    ap.add_argument("--hsv-s", type=float, default=0.7)
+    ap.add_argument("--hsv-v", type=float, default=0.4)
+    ap.add_argument("--mixup", type=float, default=0.0)
     a = ap.parse_args()
 
     data = Path(a.data)
@@ -37,14 +51,18 @@ def main():
         data=str(data), epochs=a.epochs, imgsz=a.imgsz, batch=a.batch,
         device=0, workers=a.workers, amp=True,
         project="runs/detect/goalhub_finetune", name=a.name, exist_ok=True,
-        patience=10, verbose=True, lr0=a.lr0, lrf=0.01, warmup_epochs=2,
-        cos_lr=True, close_mosaic=5, deterministic=False,
+        patience=a.patience, verbose=True, lr0=a.lr0, lrf=a.lrf,
+        warmup_epochs=a.warmup, cos_lr=True, close_mosaic=a.close_mosaic,
+        mosaic=a.mosaic, scale=a.scale, translate=a.translate,
+        degrees=a.degrees, fliplr=a.fliplr,
+        hsv_h=a.hsv_h, hsv_s=a.hsv_s, hsv_v=a.hsv_v, mixup=a.mixup,
+        freeze=0, deterministic=False,
     )
     cands = sorted(Path("runs").rglob(f"{a.name}/weights/best.pt"),
                    key=lambda p: p.stat().st_mtime, reverse=True)
     if cands:
-        shutil.copy2(cands[0], "yolo26l_vr180.pt")
-        print(f"copied {cands[0]} -> yolo26l_vr180.pt")
+        shutil.copy2(cands[0], a.output)
+        print(f"copied {cands[0]} -> {a.output}")
     md = res.results_dict
     print("metrics mAP50=%.3f mAP50-95=%.3f" % (
         md.get("metrics/mAP50(B)", float("nan")),

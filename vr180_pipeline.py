@@ -20,6 +20,7 @@ Coordinate spaces:
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -57,6 +58,7 @@ TEAM_BGR = {"Team A": (60, 60, 255), "Team B": (255, 110, 40),
             "GK": (0, 165, 255), "Referee": (0, 220, 255)}
 from virtual_camera import compute_camera_pose              # noqa: E402
 from stabilize180 import Stabilizer180                      # noqa: E402
+from motion_layer import MotionLayer                        # noqa: E402
 
 MODE = "equirect"
 TRACK_VERSION = 1
@@ -81,6 +83,50 @@ BALL_ZOOMVIEW_ALPHA = 0.12
 # Default OFF until validated (the validation run was interrupted by a terminal close):
 # enable with env VR180_ZOOMVIEW_BALL=1, then flip to default once it passes.
 BALL_ZOOMVIEW_ENABLED = __import__("os").environ.get("VR180_ZOOMVIEW_BALL", "0") == "1"
+# Play-view detection pass (2026-12-20): render a zoomed perspective crop of the
+# play area (same virtual-camera idea as the follow-cam) where far players are
+# ~2.4x bigger and the ball is broadcast-sized, detect players + ball there, and
+# map the boxes back to equirect px. Merged with the wide tile pass (zoom boxes
+# win on duplicates). Team-colour samples are taken from the zoom view too.
+PLAY_ZOOM_FOV = float(os.environ.get("GH_PLAY_ZOOM_FOV", "42"))
+PLAY_ZOOM_W, PLAY_ZOOM_H = 1280, 720
+PLAY_ZOOM_IMGSZ = 1280
+PLAY_ZOOM_ALPHA = 0.18
+PLAY_ZOOM_BALL_CONF = 0.20
+PLAY_ZOOM_BALL_CONF_SCALE = 0.5   # zoom-view ball conf -> wide-pass scale (< 0.5)
+# Play-view ball injection: ON by default since 2026-12-21 with the crop-domain
+# model (crop2, blob-snapped labels): human-click GT on the Barca goal play view
+# median 8.5 px (<=10 px .69) vs baseline engine 188 px; PASC pass trail 83->104
+# frames and follows the pass smoothly (x 689->1526, old stalled at 1139);
+# Barca goal regression unchanged (GOAL 1284.35 + shot). Set GH_PLAY_ZOOM_BALL=0
+# to disable (old wide-only behaviour).
+PLAY_ZOOM_BALL_ENABLED = os.environ.get("GH_PLAY_ZOOM_BALL", "1") == "1"
+# Bright-blob candidates: on the 5 PASC clicks the blob hit the ball 4/5, but
+# injected into the trail tracker they caused drift onto white shirts (click-GT
+# trail median 39 -> 178 px). Env-gated OFF; keep as a potential guided-confirm
+# signal only.
+PLAY_ZOOM_BLOB_ENABLED = os.environ.get("GH_PLAY_ZOOM_BLOB", "0") == "1"
+PLAY_WASB_ENABLED = os.environ.get("GH_PLAY_WASB", "1") == "1"
+PLAY_WASB_MIN_PROB = 0.30       # heatmap peak prob to emit a candidate
+PLAY_WASB_CONF_SCALE = 0.5      # wide-pass conf range (trail needs motion)
+PLAY_ZOOM_BLOB_CONF = 0.12      # low conf: trail tracker still needs motion
+# The crop-domain ball fine-tune (datasets/ball_crop_ft) is far more precise on the
+# 42-deg play view (P .94 vs .33, 0 FP on negative crops) but loses confidence on
+# the tiny full-frame ball (PASC wide trail conf>=0.5: 51 -> 0), so it is used ONLY
+# for the play-view ball pass — the wide pass keeps the shared BALL_MODEL.
+PLAY_ZOOM_BALL_MODEL = (
+    "ball_detector_yolo26m_1280_crop2.pt"
+    if Path(__file__).with_name("ball_detector_yolo26m_1280_crop2.pt").exists()
+    else ("ball_detector_yolo26m_1280_crop.pt"
+          if Path(__file__).with_name("ball_detector_yolo26m_1280_crop.pt").exists()
+          else None))
+PLAY_ZOOM_ENABLED = os.environ.get("GH_PLAY_ZOOM", "1") == "1"
+# Motion layer (2026-12-20): camera-compensated per-track motion. A track that
+# never moved AND sits far from the moving players (outside the play region) is
+# an off-pitch person (seated spectator / standing staff) -> dropped without
+# needing a calibration trace.
+MOTION_FILTER_ENABLED = os.environ.get("GH_MOTION_FILTER", "1") == "1"
+OFF_PITCH_DIST_FRAC = 0.125     # x image width (300 px on 2400-wide content)
 # ByteTrack's default activation (0.25) drops far players that the tiled
 # detector finds at 0.10-0.25. Activating at 0 -> det_thresh 0.10, so every
 # kept detection can start a track; the hit filter below removes one-frame noise.
@@ -107,6 +153,28 @@ def _plausible_player_box(b):
     if w <= 1.0 or h < MIN_BOX_H:
         return False
     return BOX_ASPECT[0] <= (h / w) <= BOX_ASPECT[1]
+
+
+def _zoom_view_map_box(box, yaw, pitch, fov, vw, vh, W, H, span, vspan):
+    """View-space box -> equirect {bbox (4-corner AABB), center}."""
+    x1, y1, x2, y2 = box
+    pts = [perspective_px_to_equirect(u, v, yaw, pitch, fov, vw, vh, W, H,
+                                      h_span_deg=span, v_span_deg=vspan)
+           for (u, v) in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    cx, cy = perspective_px_to_equirect((x1 + x2) / 2.0, (y1 + y2) / 2.0,
+                                        yaw, pitch, fov, vw, vh, W, H,
+                                        h_span_deg=span, v_span_deg=vspan)
+    return [min(xs), min(ys), max(xs), max(ys)], (float(cx), float(cy))
+
+
+def _same_center(a, b, frac=0.5):
+    """Duplicate test in equirect px: centre distance <= frac * smaller box dim."""
+    (ax, ay), (bx, by) = a["center"], b["center"]
+    wa, ha = a["bbox"][2] - a["bbox"][0], a["bbox"][3] - a["bbox"][1]
+    wb, hb = b["bbox"][2] - b["bbox"][0], b["bbox"][3] - b["bbox"][1]
+    return float(np.hypot(ax - bx, ay - by)) <= frac * min(wa, wb, ha, hb)
 
 
 def _in_player_body(x, y, bbox, top_frac=0.10, bottom_frac=0.22):
@@ -307,9 +375,10 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         roi_margin_frac=0.08, track_activation=TRACK_ACTIVATION,
         track_min_hits=TRACK_MIN_HITS, vspan=None, enhance=ENHANCE, verbose=True,
         goals=False, ball_zoom=True, ball_blob=False, overlay_calibration=None,
-        player_weights=None, player_conf=None,
+        player_weights=None, player_conf=None, ball_weights=None,
         follow_fov=50.0, follow_w=1920, follow_h=1080, follow_clean=True,
-        stabilize=False, stabilize_anchor=None):
+        stabilize=False, stabilize_anchor=None, zoom_play=None,
+        motion_filter=None):
     # region: pin the content crop [x,y,w,h]. The auto-detector can drift a few px
     # between frames; when the calibration trace was drawn on one frame, every
     # frame must be cropped identically or the pose is applied to a shifted space.
@@ -360,7 +429,14 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     player_weights = player_weights or PLAYER_MODEL
     player_conf = PLAYER_CONF if player_conf is None else float(player_conf)
     player_model = __import__("ultralytics").YOLO(player_weights)
-    ball_model = __import__("ultralytics").YOLO(BALL_MODEL) if ball else None
+    ball_model = (__import__("ultralytics").YOLO(ball_weights or BALL_MODEL)
+                  if ball else None)
+    play_ball_model = None
+    if (ball and PLAY_ZOOM_BALL_ENABLED and PLAY_ZOOM_BALL_MODEL
+            and not ball_weights):
+        play_ball_model = __import__("ultralytics").YOLO(PLAY_ZOOM_BALL_MODEL)
+    if play_ball_model is None:
+        play_ball_model = ball_model
     lock_ball_model = ball_model
     if ball and goals and BALL_MODEL != BALL_LOCK_MODEL:
         try:
@@ -373,6 +449,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                             appearance_threshold=0.4, match_distance_weight=0.5,
                             track_activation_threshold=track_activation)
     track_hits = {}
+    track_agree = {}           # tid -> [agree_hits, total] (wide+zoom cross-confirm)
     enh_counts = {"none": 0, "clahe": 0}
 
     cap = cv2.VideoCapture(video)
@@ -409,6 +486,39 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     prev_ball_fidx = -(10 ** 9)
     last_full_ball_fidx = -(10 ** 9)   # last frame a confident FULL-FRAME hit backed the track
     zv_yaw, zv_pitch, zv_init = 0.0, -25.0, False   # zoom-view camera for ball detection
+    zoom_play = PLAY_ZOOM_ENABLED if zoom_play is None else bool(zoom_play)
+    zp_yaw, zp_pitch, zp_init = 0.0, -12.0, False   # play-view camera (layer A)
+    zp_target = None           # last player ground centroid (aim fallback)
+    # WASB play-view heatmap model (MIT, fine-tuned on our play-view data; human-
+    # click GT median 7.3 px) as a second play-view ball candidate source.
+    wasb_model = None
+    wasb_buf = []              # last 3 preprocessed play views (512x288 tensors)
+    if ball and zoom_play and PLAY_WASB_ENABLED:
+        try:
+            _torch = __import__("torch")
+            _yaml = __import__("yaml")
+            _OC = __import__("omegaconf").OmegaConf
+            _vdir = Path(__file__).parent / "vendor" / "WASB-SBDT" / "src"
+            _wpt = Path(__file__).with_name("wasb_playview.pt")
+            if _wpt.exists() and _vdir.exists():
+                sys.path.insert(0, str(_vdir))
+                from models.hrnet import HRNet as _HRNet
+                _cfg = _OC.create(_yaml.safe_load(
+                    open(_vdir / "configs" / "model" / "wasb.yaml",
+                         encoding="utf-8")))
+                wasb_model = _HRNet(_cfg)
+                _ck = _torch.load(str(_wpt), map_location="cpu",
+                                  weights_only=False)
+                wasb_model.load_state_dict(_ck["model_state_dict"])
+                wasb_model.eval().cuda()
+        except Exception as _e:                     # noqa: BLE001
+            wasb_model = None
+            if verbose:
+                print(f"  wasb play-view model unavailable: {_e}")
+    motion_filter = (MOTION_FILTER_ENABLED if motion_filter is None
+                     else bool(motion_filter))
+    motion_layer = None        # created once W, H are known
+    moving_pts = []            # recent ground points of moving players [deque]
     prev_gray = None           # previous content gray (motion-blob fallback)
     # goal detection (optional; needs a valid calibration with traced goal frames)
     lock = None
@@ -496,6 +606,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 vspan = _auto_vspan(W, H)
             grid = build_grid(span, fov, vspan)
             metric = make_metric(cal, W, H)
+            if motion_filter:
+                motion_layer = MotionLayer(W, H)
             # Pitch-line overlay for the render (drawn at W,H, so it must be built
             # here, after W,H are known). Prefers a separate paint-refit overlay
             # calibration so the drawn pitch sits on the paint; detection/metrics
@@ -630,6 +742,61 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     dets.append({"tile_id": tid, "yaw": yaw, "pitch": pitch, "fov": f,
                                  "bbox": tuple(map(float, b)), "conf": float(s), "cls": 0})
         merged, _ = merge_to_equirect(dets, span, W, H, criterion="center", vspan=vspan)
+
+        # Play-view pass (layer A): zoomed perspective crop of the play area, where
+        # far players are ~2.4x bigger. Boxes mapped back to equirect px and merged
+        # with the wide tile detections (zoom boxes win on duplicates).
+        zp_view = None
+        zp_vboxes = []
+        if zoom_play and proc.shape[:2] == (H, W):
+            if prev_ball_xy is not None and 0 <= fidx - prev_ball_fidx <= 8:
+                ztgt = prev_ball_xy
+            elif zp_target is not None:
+                ztgt = zp_target
+            else:
+                ztgt = (W * 0.5, H * 0.55)
+            tyaw = (ztgt[0] / W - 0.5) * span
+            tvspan = vspan if vspan else 180.0
+            tpitch = (0.5 - ztgt[1] / H) * tvspan - 4.0
+            if not zp_init:
+                zp_yaw, zp_pitch, zp_init = tyaw, tpitch, True
+            else:
+                _a = 1.0 - (1.0 - PLAY_ZOOM_ALPHA) ** (
+                    max(step, 1) * 30.0 / max(fps, 1.0))
+                zp_yaw += _a * (tyaw - zp_yaw)
+                zp_pitch += _a * (tpitch - zp_pitch)
+            zp_yaw = float(np.clip(zp_yaw, -span / 2.0, span / 2.0))
+            zp_pitch = float(np.clip(zp_pitch, -58.0, 8.0))
+            zp_view = equirect_to_perspective(proc, zp_yaw, zp_pitch, PLAY_ZOOM_FOV,
+                                              PLAY_ZOOM_W, PLAY_ZOOM_H,
+                                              h_span_deg=span, v_span_deg=tvspan)
+            rz = player_model.predict(zp_view, imgsz=PLAY_ZOOM_IMGSZ,
+                                      conf=player_conf, verbose=False)[0]
+            zdets = []
+            if rz.boxes is not None:
+                for c, s, b in zip(rz.boxes.cls.cpu().numpy().astype(int),
+                                   rz.boxes.conf.cpu().numpy(),
+                                   rz.boxes.xyxy.cpu().numpy()):
+                    if c != 0:
+                        continue
+                    bb, ctr = _zoom_view_map_box(
+                        tuple(map(float, b)), zp_yaw, zp_pitch, PLAY_ZOOM_FOV,
+                        PLAY_ZOOM_W, PLAY_ZOOM_H, W, H, span, tvspan)
+                    zdets.append({"tile_id": "zoom", "yaw": zp_yaw,
+                                  "pitch": zp_pitch, "conf": float(s), "cls": 0,
+                                  "bbox": bb, "bbox_linear": bb, "center": ctr})
+                    zp_vboxes.append({"view": tuple(map(float, b)),
+                                      "eq_center": ctr, "conf": float(s)})
+            if zdets:
+                # second-layer seed: a detection seen by BOTH the wide tiles and
+                # the zoom view is cross-confirmed (`agree`), one seen by only one
+                # pass is not. Propagated to the track as an agreement ratio.
+                for z in zdets:
+                    z["agree"] = any(_same_center(m, z) for m in merged)
+                for m in merged:
+                    m["agree"] = any(_same_center(m, z) for z in zdets)
+                merged = [m for m in merged if not m["agree"]] + zdets
+
         merged = [m for m in merged if _plausible_player_box(m["bbox"])]
         roi_mode = None
         if roi and trace_poly is not None:
@@ -681,6 +848,12 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             _tframe = proc if proc.shape[:2] == (H, W) else cv2.resize(proc, (W, H))
             tr = tracker.update(d, frame=_tframe, strict_iou=False)
             if tr is not None and tr.tracker_id is not None:
+                # match tracker outputs to the input merged detections to recover
+                # per-detection metadata (agree flag)
+                _det_c = np.array([[(m["bbox"][0] + m["bbox"][2]) / 2.0,
+                                    (m["bbox"][1] + m["bbox"][3]) / 2.0]
+                                   for m in merged], float)
+                _has_agree = any("agree" in m for m in merged)
                 for i in range(len(tr)):
                     tid = int(tr.tracker_id[i])
                     track_hits[tid] = track_hits.get(tid, 0) + 1
@@ -693,6 +866,14 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     rec = {"id": tid, "bbox": [round(v, 1) for v in (x1, y1, x2, y2)],
                            "conf": round(float(tr.confidence[i]), 3),
                            "eq_ground": [round(gx, 1), round(gy, 1)]}
+                    if len(_det_c) and _has_agree:
+                        _cx, _cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+                        _di = int(np.argmin(np.hypot(_det_c[:, 0] - _cx,
+                                                     _det_c[:, 1] - _cy)))
+                        _ta = track_agree.setdefault(tid, [0, 0])
+                        _ta[1] += 1
+                        _ta[0] += int(bool(merged[_di].get("agree", False)))
+                        rec["agreement"] = round(_ta[0] / max(_ta[1], 1), 2)
                     if metric:
                         m = metric["to_pitch"](gx, gy)
                         if m:
@@ -705,6 +886,36 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         if abs(_x) > pitch_half[0] + 1.0 or abs(_z) > pitch_half[1] + 1.0:
                             continue
                     tracks.append(rec)
+        # motion layer (layer C): drop people who never moved and sit far from
+        # the moving players (seated spectators / standing staff) — zero-trace
+        # off-pitch filter; moving players feed the play-point cloud.
+        if motion_layer is not None and tracks:
+            mres = motion_layer.update(proc, fidx, tracks, fps=fps)
+            _off_dist = OFF_PITCH_DIST_FRAC * W
+            keep = []
+            for p in tracks:
+                r = mres.get(p["id"], {})
+                p["motion_speed"] = r.get("speed")
+                if r.get("static_confirmed"):
+                    if moving_pts:
+                        gx, gy = p["eq_ground"]
+                        dmin = min(float(np.hypot(gx - mx, gy - my))
+                                   for mx, my in moving_pts)
+                        if dmin > _off_dist:
+                            continue                    # off-pitch static person
+                elif r and ((r.get("speed") or 0.0) >= 8.0
+                            or (r.get("diff") or 0.0) >= 0.15):
+                    # only clearly moving players define the play region (a noisy
+                    # near-static track next to the seats must not shrink the
+                    # distance of the seated people to the play cloud)
+                    moving_pts.append((p["eq_ground"][0], p["eq_ground"][1]))
+                keep.append(p)
+            if len(moving_pts) > 240:
+                moving_pts = moving_pts[-240:]
+            tracks = keep
+        if tracks:
+            zp_target = (float(np.median([p["eq_ground"][0] for p in tracks])),
+                         float(np.median([p["eq_ground"][1] for p in tracks])))
         if team_struct is not None:
             for p in tracks:
                 if p.get("pitch_m"):
@@ -746,6 +957,119 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                             continue
                     cands.append({"x": cx, "y": cy, "w": w, "h": h,
                                   "conf": float(s)})
+            # play-view ball (layer A): the zoomed play crop makes the ball
+            # broadcast-sized; candidates mapped back to content px.
+            if zoom_play and zp_view is not None and PLAY_ZOOM_BALL_ENABLED:
+                tvspan = vspan if vspan else 180.0
+                zc = []
+
+                def _accept_pv(ex, ey, ew, eh, conf_v):
+                    if not (2.0 <= ew <= 100.0 and 2.0 <= eh <= 100.0):
+                        return
+                    if trace_poly is not None:
+                        if cv2.pointPolygonTest(trace_poly, (float(ex), float(ey)),
+                                                True) < -20.0:
+                            return
+                    elif metric and metric["valid"]:
+                        if metric["on_pitch"](ex, ey) is False:
+                            return
+                    if any(_in_player_body(ex, ey, p["bbox"]) for p in tracks):
+                        return
+                    zc.append({"x": float(ex), "y": float(ey), "w": ew, "h": eh,
+                               "conf": float(conf_v)})
+
+                rzb = play_ball_model.predict(zp_view, imgsz=BALL_IMGSZ,
+                                              conf=PLAY_ZOOM_BALL_CONF,
+                                              verbose=False)[0]
+                if rzb.boxes is not None and len(rzb.boxes):
+                    for c, sc, bb in zip(rzb.boxes.cls.cpu().numpy().astype(int),
+                                         rzb.boxes.conf.cpu().numpy(),
+                                         rzb.boxes.xyxy.cpu().numpy()):
+                        if c != 0:
+                            continue
+                        zx1, zy1, zx2, zy2 = map(float, bb)
+                        zw, zh = zx2 - zx1, zy2 - zy1
+                        if not (4.0 <= zw <= 120.0 and 4.0 <= zh <= 120.0
+                                and 0.4 <= zw / zh <= 2.5):
+                            continue
+                        zcx, zcy = (zx1 + zx2) / 2.0, (zy1 + zy2) / 2.0
+                        ex, ey = perspective_px_to_equirect(
+                            zcx, zcy, zp_yaw, zp_pitch, PLAY_ZOOM_FOV,
+                            PLAY_ZOOM_W, PLAY_ZOOM_H, W, H,
+                            h_span_deg=span, v_span_deg=tvspan)
+                        ex2, ey2 = perspective_px_to_equirect(
+                            zcx + zw / 2.0, zcy + zh / 2.0, zp_yaw, zp_pitch,
+                            PLAY_ZOOM_FOV, PLAY_ZOOM_W, PLAY_ZOOM_H, W, H,
+                            h_span_deg=span, v_span_deg=tvspan)
+                        ew, eh = 2.0 * abs(ex2 - ex), 2.0 * abs(ey2 - ey)
+                        # The zoom view inflates ball confidence (a white shirt or
+                        # sock at the far sideline reads 0.7-0.8): scale to the
+                        # wide-pass range so a static zoom detection still needs
+                        # motion to become the emitted trail.
+                        _accept_pv(ex, ey, ew, eh, sc * PLAY_ZOOM_BALL_CONF_SCALE)
+
+                # bright-blob candidates on the play view: on the PASC click GT the
+                # ball is a bright round blob (V>150, S<110, area 12-1500 px) found
+                # within 10 px in 4/5 clicks where crop2 saw it in 1/5. Low conf so
+                # the trail tracker still requires motion; player-body filter drops
+                # socks/shoes as above.
+                if PLAY_ZOOM_BLOB_ENABLED:
+                    try:
+                        hsv_v = cv2.cvtColor(zp_view, cv2.COLOR_BGR2HSV)
+                        m_b = ((hsv_v[..., 2] > 150) & (hsv_v[..., 1] < 110)
+                               ).astype(np.uint8)
+                        nb, _lab, stats_b, cents_b = cv2.connectedComponentsWithStats(
+                            m_b, 8)
+                        for i in range(1, nb):
+                            xb, yb, wb, hb, areab = stats_b[i]
+                            if not (12 <= areab <= 1500
+                                    and 0.4 <= wb / max(hb, 1) <= 2.5):
+                                continue
+                            bcx, bcy = cents_b[i]
+                            ex, ey = perspective_px_to_equirect(
+                                float(bcx), float(bcy), zp_yaw, zp_pitch,
+                                PLAY_ZOOM_FOV, PLAY_ZOOM_W, PLAY_ZOOM_H, W, H,
+                                h_span_deg=span, v_span_deg=tvspan)
+                            _accept_pv(ex, ey, 8.0, 8.0, PLAY_ZOOM_BLOB_CONF)
+                    except Exception:
+                        pass
+
+                # WASB heatmap candidate: 3-frame stack of the play view, peak of
+                # the last frame's heatmap (the model was trained on our rendered
+                # play-view sequences; human-click GT median 7.3 px).
+                if wasb_model is not None:
+                    try:
+                        _im = cv2.resize(zp_view, (512, 288),
+                                         interpolation=cv2.INTER_AREA)
+                        _im = cv2.cvtColor(_im, cv2.COLOR_BGR2RGB).astype(
+                            np.float32) / 255.0
+                        _im = ((_im - np.array([0.485, 0.456, 0.406], np.float32))
+                               / np.array([0.229, 0.224, 0.225], np.float32))
+                        wasb_buf.append(_im.transpose(2, 0, 1))
+                        if len(wasb_buf) > 3:
+                            wasb_buf.pop(0)
+                        if len(wasb_buf) == 3:
+                            _x = np.concatenate(wasb_buf, 0)[None]
+                            with _torch.no_grad():
+                                _out = wasb_model(
+                                    _torch.from_numpy(_x).cuda())[0]
+                            _hm = _torch.sigmoid(_out[0, 2]).cpu().numpy()
+                            _v, _u = np.unravel_index(np.argmax(_hm), _hm.shape)
+                            _prob = float(_hm[_v, _u])
+                            if _prob >= PLAY_WASB_MIN_PROB:
+                                _vx = _u / (512.0 / 1280.0)
+                                _vy = _v / (512.0 / 1280.0)
+                                _ex, _ey = perspective_px_to_equirect(
+                                    float(_vx), float(_vy), zp_yaw, zp_pitch,
+                                    PLAY_ZOOM_FOV, PLAY_ZOOM_W, PLAY_ZOOM_H,
+                                    W, H, h_span_deg=span, v_span_deg=tvspan)
+                                _accept_pv(_ex, _ey, 8.0, 8.0,
+                                           _prob * PLAY_WASB_CONF_SCALE)
+                    except Exception:
+                        pass
+                if zc:
+                    cands = merge_candidates(cands + zc, radius=14.0)
+
             # Zoom-first ball detection: aim a zoomed perspective camera at the action
             # (ball prediction if tracked, else the players' centroid) and detect the
             # ball on that view where it is ~20 px (the model's training scale).
@@ -877,8 +1201,25 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             if team_clf is not None:
                 for p in tracks:
                     # sample the CLEAN content frame — `vis` already has the pitch
-                    # overlay lines drawn, which can cross a torso and bias the kit
-                    team_clf.sample(proc, p["id"], p["bbox"], fidx)
+                    # overlay lines drawn, which can cross a torso and bias the kit.
+                    # Prefer the play-view crop: the torso is ~2.4x bigger there.
+                    vb = None
+                    if zp_view is not None and zp_vboxes:
+                        tx = (p["bbox"][0] + p["bbox"][2]) / 2.0
+                        ty = (p["bbox"][1] + p["bbox"][3]) / 2.0
+                        tol = 0.6 * max(8.0, p["bbox"][3] - p["bbox"][1])
+                        bd = 1e9
+                        for _zb in zp_vboxes:
+                            d = float(np.hypot(_zb["eq_center"][0] - tx,
+                                               _zb["eq_center"][1] - ty))
+                            if d < bd:
+                                bd, vb = d, _zb
+                        if vb is not None and bd > tol:
+                            vb = None
+                    if vb is not None:
+                        team_clf.sample(zp_view, p["id"], vb["view"], fidx)
+                    else:
+                        team_clf.sample(proc, p["id"], p["bbox"], fidx)
                 if (team_clf.n_ready_tracks >= 8
                         and fidx - last_cluster_fidx >= 96):
                     team_clf.cluster()          # first as soon as enough tracks are ready
@@ -886,7 +1227,13 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             _roles = team_struct.roles() if team_struct is not None else {}
             _gk_team = (team_struct.gk_teams(team_clf.get_team)
                         if (team_struct is not None and team_clf is not None) else {})
+            # the ≤10 outfield/team cap is a calibrated-pitch prior (roles/positions);
+            # without a valid calibration it only greys real players in short-sided
+            # or busy scenes (PASC: 35 people/frame incl. subs -> 45% Unknown), so
+            # apply it only when pitch positions are available.
+            _cap = 10 if (metric and metric["valid"]) else 99
             _flabels = (frame_labels(tracks, team_clf.get_team, _roles,
+                                     max_outfield=_cap,
                                      weight=team_clf.sample_count)
                         if team_clf is not None else {})
             for p in tracks:
@@ -1183,6 +1530,8 @@ def main():
                     help="player detector weights (default: PLAYER_MODEL)")
     ap.add_argument("--player-conf", type=float, default=None,
                     help="player detection confidence on tiles (default: PLAYER_CONF)")
+    ap.add_argument("--ball-model", default=None,
+                    help="ball detector weights (default: BALL_MODEL engine)")
     ap.add_argument("--follow-fov", type=float, default=50.0,
                     help="horizontal FOV (deg) of the virtual follow camera (smaller=more zoomed)")
     ap.add_argument("--follow-overlay", action="store_true",
@@ -1193,6 +1542,12 @@ def main():
     ap.add_argument("--stabilize-anchor", type=float, default=None,
                     help="anchor time in seconds (default: the calibration trace frame,"
                          " else the first processed frame)")
+    ap.add_argument("--no-zoom-play", action="store_true",
+                    help="disable the zoomed play-view detection pass (players+ball "
+                         "on a 42-deg perspective crop; on by default)")
+    ap.add_argument("--no-motion-filter", action="store_true",
+                    help="disable the motion-based off-pitch filter (static people "
+                         "far from the moving players are dropped; on by default)")
     a = ap.parse_args()
     res = run(a.video, a.calibration, a.span, start_s=a.start, max_frames=a.frames,
               step=a.step, ball=not a.no_ball, region=a.region, render=a.render,
@@ -1203,8 +1558,10 @@ def main():
               ball_zoom=not a.no_ball_zoom, ball_blob=a.ball_blob,
               overlay_calibration=a.overlay_calibration,
               player_weights=a.player_model, player_conf=a.player_conf,
+              ball_weights=a.ball_model,
               follow_fov=a.follow_fov, follow_clean=not a.follow_overlay,
-              stabilize=a.stabilize, stabilize_anchor=a.stabilize_anchor)
+              stabilize=a.stabilize, stabilize_anchor=a.stabilize_anchor,
+              zoom_play=not a.no_zoom_play, motion_filter=not a.no_motion_filter)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(res, indent=1))
     print(f"wrote {a.out}")
