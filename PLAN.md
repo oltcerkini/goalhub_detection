@@ -276,6 +276,28 @@ Barca goal regression unchanged (GOAL 1284.35 + shot 1284.26→goal). Crop check
 unclear 20145 → net positive coverage/confidence, some FP risk. Env
 GH_PLAY_WASB=0 disables.
 
+**12-21 — 11-per-team math cap ON everywhere + team labels in every run +
+verification layer (agreement) in cap priority.** TeamClassifier now always
+created (was render-only) and team labels are computed every frame for every run
+(`p["team"]` in json). Frame cap ≤10 outfield/team ALWAYS (was calibrated-only):
+priority = wide×zoom cross-confirmed (agreement≥0.4, +200k) then moving tracks
+(motion_speed≥8 on ≥5 frames, +100k) then sample count. PASC val150 (pb5):
+Team A 9.4/frame (max 10), Team B 9.3/frame (max 10), Unknown 21/frame; ball
+unchanged 134 pts; Barca goal regression PASS (1284.35 + shot; 26.9 players/f).
+Other-clips smoke test (`scripts/smoke_other_clips.py`, 40f each @60s):
+all 7 ran end-to-end — qZiuleQYujQ 43.0 p/f (A/B balanced, ball 0),
+4HSjuJZR3p8 21.8 (ball 5), A1WwetUCZoA night 30.8 (Other 282 — night colour
+noise, ball 5≥.3), 9MzVv9Aq9sk 25.9 (ball 0≥.3), j2iM3LCEjK0 7-a-side 9.4
+(red vs yellow teams right visually, ball 38/38), japek9W5QmQ 41.6 (Other 414),
+2wFRbvCNTYg U12 59.6 (Unknown 1566 — many sideline people, no ROI/trace).
+Known caveats: night/lighting colour noise (Other), busy U12 clip boxes many
+sideline people (needs trace/ROI or calibration).
+
+**12-22 — agreement-priority cap validated (PASC pb5 vs pb6):** with agreement
+in the cap priority, all 10 edge/sideline tracks (x<150 or x>2100) went from
+Team A/B labels → Unknown (were 6 team-coloured tracks in pb5); per-frame
+Team A 9.4 / Team B 9.3 unchanged (max 10); ball 134 unchanged, players 40.1.
+
 **12-20 user additions:** team colour must come from the **jersey TOP only** (never
 shorts/socks) → `TeamClassifier` torso band (0.15, 0.55) → **(0.15, 0.50)**.
 Band sweep (`scripts/exp_jersey_band.py`, 6 bands × 2 passes): Barca GT + PASC

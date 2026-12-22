@@ -450,6 +450,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                             track_activation_threshold=track_activation)
     track_hits = {}
     track_agree = {}           # tid -> [agree_hits, total] (wide+zoom cross-confirm)
+    track_moving = {}          # tid -> frames with motion_speed >= 8 (cap priority)
     enh_counts = {"none": 0, "clahe": 0}
 
     cap = cv2.VideoCapture(video)
@@ -535,7 +536,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     anchor_draw = None         # {side: snapped pts} for the render this frame
     # per-team box colouring: sample jersey colours, cluster into 2 teams once,
     # then freeze (teams are constant for a match) — avoids colour flicker.
-    team_clf = TeamClassifier() if (render is not None or follow is not None) else None
+    team_clf = TeamClassifier()
     # structural priors (pitch metres): goalkeepers by penalty-box occupancy,
     # assistant referees by touchline occupancy, <=10 outfield per team per frame
     team_struct = (TeamStructure((cal or {}).get("pitch"))
@@ -896,6 +897,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             for p in tracks:
                 r = mres.get(p["id"], {})
                 p["motion_speed"] = r.get("speed")
+                if (r.get("speed") or 0.0) >= 8.0:
+                    track_moving[p["id"]] = track_moving.get(p["id"], 0) + 1
                 if r.get("static_confirmed"):
                     if moving_pts:
                         gx, gy = p["eq_ground"]
@@ -1188,6 +1191,59 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         frames.append({"frame": fidx, "t": round(fidx / fps, 2),
                        "players": tracks, "ball": ball_rec})
 
+        # team labels every run (not just when rendering): sample kit colour from
+        # the clean content frame or the play-view crop (torso ~2.4x bigger),
+        # cluster, then apply the <=10 outfield/team cap. Cap priority: tracks
+        # that moved (motion_speed>=8 on >=5 frames) first — far-sideline people
+        # standing still lose to real players; then by sample count.
+        if team_clf is not None:
+            for p in tracks:
+                vb = None
+                if zp_view is not None and zp_vboxes:
+                    tx = (p["bbox"][0] + p["bbox"][2]) / 2.0
+                    ty = (p["bbox"][1] + p["bbox"][3]) / 2.0
+                    tol = 0.6 * max(8.0, p["bbox"][3] - p["bbox"][1])
+                    bd = 1e9
+                    for _zb in zp_vboxes:
+                        d = float(np.hypot(_zb["eq_center"][0] - tx,
+                                           _zb["eq_center"][1] - ty))
+                        if d < bd:
+                            bd, vb = d, _zb
+                    if vb is not None and bd > tol:
+                        vb = None
+                if vb is not None:
+                    team_clf.sample(zp_view, p["id"], vb["view"], fidx)
+                else:
+                    team_clf.sample(proc, p["id"], p["bbox"], fidx)
+            if (team_clf.n_ready_tracks >= 8
+                    and fidx - last_cluster_fidx >= 96):
+                team_clf.cluster()          # first as soon as enough tracks are ready
+                last_cluster_fidx = fidx
+        _roles = team_struct.roles() if team_struct is not None else {}
+        _gk_team = (team_struct.gk_teams(team_clf.get_team)
+                    if (team_struct is not None and team_clf is not None) else {})
+
+        def _cap_weight(tid):
+            # verification layer: wide x zoom cross-confirmed tracks (agreement)
+            # and clearly-moving tracks outrank unconfirmed / static ones when the
+            # <=10 per team cap picks who keeps a team label
+            tid = int(tid)
+            ag = track_agree.get(tid)
+            agr = (ag[0] / max(ag[1], 1)) if ag else 0.0
+            w = 0
+            if agr >= 0.4:
+                w += 200000
+            if track_moving.get(tid, 0) >= 5:
+                w += 100000
+            return w + (team_clf.sample_count(tid) if team_clf is not None else 0)
+
+        # <=10 outfield/team per frame (11 incl. a goalkeeper; refs/GKs are Other)
+        _flabels = (frame_labels(tracks, team_clf.get_team, _roles,
+                                 max_outfield=10, weight=_cap_weight)
+                    if team_clf is not None else {})
+        for p in tracks:
+            p["team"] = _flabels.get(p["id"], "Unknown")
+
         if render is not None or follow is not None:
             # annotated content (drawn on the equirect, then optionally reprojected)
             vis = proc.copy()
@@ -1198,48 +1254,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             if pitch_overlay:                       # calibrated pitch lines on the paint
                 for _pl in pitch_overlay:
                     cv2.polylines(vis, [_pl], False, (0, 165, 255), 2, cv2.LINE_AA)
-            if team_clf is not None:
-                for p in tracks:
-                    # sample the CLEAN content frame — `vis` already has the pitch
-                    # overlay lines drawn, which can cross a torso and bias the kit.
-                    # Prefer the play-view crop: the torso is ~2.4x bigger there.
-                    vb = None
-                    if zp_view is not None and zp_vboxes:
-                        tx = (p["bbox"][0] + p["bbox"][2]) / 2.0
-                        ty = (p["bbox"][1] + p["bbox"][3]) / 2.0
-                        tol = 0.6 * max(8.0, p["bbox"][3] - p["bbox"][1])
-                        bd = 1e9
-                        for _zb in zp_vboxes:
-                            d = float(np.hypot(_zb["eq_center"][0] - tx,
-                                               _zb["eq_center"][1] - ty))
-                            if d < bd:
-                                bd, vb = d, _zb
-                        if vb is not None and bd > tol:
-                            vb = None
-                    if vb is not None:
-                        team_clf.sample(zp_view, p["id"], vb["view"], fidx)
-                    else:
-                        team_clf.sample(proc, p["id"], p["bbox"], fidx)
-                if (team_clf.n_ready_tracks >= 8
-                        and fidx - last_cluster_fidx >= 96):
-                    team_clf.cluster()          # first as soon as enough tracks are ready
-                    last_cluster_fidx = fidx
-            _roles = team_struct.roles() if team_struct is not None else {}
-            _gk_team = (team_struct.gk_teams(team_clf.get_team)
-                        if (team_struct is not None and team_clf is not None) else {})
-            # the ≤10 outfield/team cap is a calibrated-pitch prior (roles/positions);
-            # without a valid calibration it only greys real players in short-sided
-            # or busy scenes (PASC: 35 people/frame incl. subs -> 45% Unknown), so
-            # apply it only when pitch positions are available.
-            _cap = 10 if (metric and metric["valid"]) else 99
-            _flabels = (frame_labels(tracks, team_clf.get_team, _roles,
-                                     max_outfield=_cap,
-                                     weight=team_clf.sample_count)
-                        if team_clf is not None else {})
             for p in tracks:
                 x1, y1, x2, y2 = [int(v) for v in p["bbox"]]
-                team = _flabels.get(p["id"], "Unknown")
-                p["team"] = team                    # per-frame label in the run json
+                team = p.get("team", "Unknown")
                 col = TEAM_BGR.get(team, TEAM_BGR["Unknown"])
                 cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2)
                 tag = f'#{p["id"]} {team}' if team != "Unknown" else f'#{p["id"]}'
