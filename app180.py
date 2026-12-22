@@ -10,6 +10,7 @@ Nothing here touches the flat/drone pipeline.
     python app180.py            # http://127.0.0.1:8081
 """
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -370,4 +371,6 @@ async def heatmap(task_id: str):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8081)
+    # APP180_PORT lets us pick a free port (8081 can be taken by other services)
+    uvicorn.run(app, host="127.0.0.1",
+                port=int(os.environ.get("APP180_PORT", "8081")))

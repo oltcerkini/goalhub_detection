@@ -319,6 +319,20 @@ Team A 9.4 / Team B 9.3 unchanged (max 10); ball 134 unchanged, players 40.1.
   metres/goals/ROI on PASC-class clips is a ~30 s manual trace in the app
   (as done for Barca).
 
+**12-22 — PASC clip calibrated (user traced in app; video_id 9b2781a3).**
+Trace (pitch 4 corners + halfway + centre circle, 9v9 80×50) → auto-snap →
+solver: span 171.3° / vspan 114.2° (was default 180/120!), fit 3.1 px,
+valid=true, corners 4/4; suspect labels centre_circle/touchline_near (overlay
+visually sits on the paint incl. penalty boxes, halfway, circle). Files:
+app_data180/calibrations/9b2781a3.{json,_trace.json}; overlay
+app_data180/uploads/9b2781a3_calib.jpg. App port made configurable
+(`APP180_PORT`; 8081/8082 taken by SearXNG here). Full pipeline run with the
+calibration: `out/_pasc_cal.*` (664–678 s, rendered + follow) — check results.
+Note: goals need goal-frame labels (goal_left/right) which the app trace tool
+does not ask for — goal events on PASC need that extra trace later.
+Lesson for the user's point: end product must be zero-click auto-calibration;
+this trace is the GT target for automating it.
+
 **12-20 user additions:** team colour must come from the **jersey TOP only** (never
 shorts/socks) → `TeamClassifier` torso band (0.15, 0.55) → **(0.15, 0.50)**.
 Band sweep (`scripts/exp_jersey_band.py`, 6 bands × 2 passes): Barca GT + PASC
