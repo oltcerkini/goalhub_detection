@@ -332,6 +332,13 @@ Note: goals need goal-frame labels (goal_left/right) which the app trace tool
 does not ask for — goal events on PASC need that extra trace later.
 Lesson for the user's point: end product must be zero-click auto-calibration;
 this trace is the GT target for automating it.
+Result (`out/_pasc_cal.json`, 420f @664–678 s with the calibration): players/frame
+40.4→24.9 (roi_mode trace; bottom-left seated boxes 139→0; **0** players beyond
+pitch+3 m), ALL 10,477 player records + 365 ball-trail pts have pitch_m;
+teams per frame A 8.8 / B 7.7 (max 10); ball trail 365 pts (conf≥0.3 301) vs 134
+in the 150-frame uncalibrated window; pitch dims saved are 105×68 (the overlay's
+penalty box/halfway/circle matched the paint so the field is 11v11-marked).
+`out/_pasc_cal.mp4`, `_pasc_cal_follow.mp4`.
 
 **12-20 user additions:** team colour must come from the **jersey TOP only** (never
 shorts/socks) → `TeamClassifier` torso band (0.15, 0.55) → **(0.15, 0.50)**.
