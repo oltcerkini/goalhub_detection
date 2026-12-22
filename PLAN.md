@@ -298,6 +298,27 @@ in the cap priority, all 10 edge/sideline tracks (x<150 or x>2100) went from
 Team A/B labels → Unknown (were 6 team-coloured tracks in pb5); per-frame
 Team A 9.4 / Team B 9.3 unchanged (max 10); ball 134 unchanged, players 40.1.
 
+**12-22 — remaining-gaps investigation:**
+- *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy
+  (L 66–103), team B white/red (L 112–184); "Other" mostly genuine: hue rule
+  catches yellow ref/keeper (t12 h30 s91 v135, t17 h24 s60 v215) and strong-red
+  bibs/keepers (t7 h178 s155, t43 h166 s120). Some red shirts split across A/B
+  (t5 red→B, t6 red→A) — night floodlight white-balance noise; not a clean bug
+  to fix without night GT. (Note: first analysis attempt hung when
+  normalize_frame was called without a cached fisheye shift; always pass
+  `fisheye_shift`.)
+- *U12 Henlopen clip 59.6 boxes/frame:* the frame shows a crowd lined up along
+  the far touchline — colour/motion can't separate a standing crowd on the line;
+  needs pitch ROI (trace/calibration) or a crowd negative.
+- *Auto-trace first test (`out/_pasc_lines_mask.jpg`):* white-line mask
+  (grayscale minus 31px median blur >18 & S<90) is clean on PASC: 2.2% pixels;
+  Hough on the mask finds the halfway line (vertical, x≈1220, len 553) and the
+  near touchline arc (chains of 36°/-33° segments) — but the far touchline and
+  goal lines are below threshold on dry grass, so a full 6-curve auto-trace is
+  not there yet (partial auto-trace / snap assist only). Still the way to unlock
+  metres/goals/ROI on PASC-class clips is a ~30 s manual trace in the app
+  (as done for Barca).
+
 **12-20 user additions:** team colour must come from the **jersey TOP only** (never
 shorts/socks) → `TeamClassifier` torso band (0.15, 0.55) → **(0.15, 0.50)**.
 Band sweep (`scripts/exp_jersey_band.py`, 6 bands × 2 passes): Barca GT + PASC
