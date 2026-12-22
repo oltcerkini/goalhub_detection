@@ -30,8 +30,14 @@ class TeamStructure:
         self._pos.setdefault(int(tid), []).append((float(x_m), float(z_m)))
 
     def roles(self):
-        """tid -> ("goalkeeper", "-x"/"+x") | ("referee", "assistant") | absent."""
+        """tid -> ("goalkeeper", "-x"/"+x") | ("referee", "assistant") | absent.
+
+        At most ONE goalkeeper per goal side: when several track fragments
+        accumulate in the same penalty box (defenders, subs, the keeper's own
+        re-id fragments) only the best occupant (highest in-box fraction, then
+        most samples) is flagged."""
         out = {}
+        gk_cands = {}
         for tid, pts in self._pos.items():
             if len(pts) < self.min_samples:
                 continue
@@ -41,9 +47,14 @@ class TeamStructure:
                       (np.abs(z) <= self.pw2))
             line = np.abs(z) >= self.W / 2.0 - self.line_m
             if in_box.mean() >= self.box_frac:
-                out[tid] = ("goalkeeper", "-x" if np.median(x) < 0 else "+x")
+                side = "-x" if np.median(x) < 0 else "+x"
+                gk_cands.setdefault(side, []).append(
+                    (float(in_box.mean()), len(pts), tid))
             elif line.mean() >= self.line_frac:
                 out[tid] = ("referee", "assistant")
+        for side, lst in gk_cands.items():
+            lst.sort(reverse=True)
+            out[lst[0][2]] = ("goalkeeper", side)
         return out
 
     def role(self, tid, roles=None):

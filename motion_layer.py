@@ -146,6 +146,7 @@ class MotionLayer:
             tr = self._traj.setdefault(tid, deque(maxlen=200))
             tr.append((fidx, ax, ay))
             speed = 0.0
+            vx_c = vy_c = 0.0
             if len(tr) >= 5:
                 # compare the median position ~0.5 s ago vs ~now (denoised: box
                 # jitter of 1-2 px over a few frames must not read as motion)
@@ -163,6 +164,13 @@ class MotionLayer:
                     ny_ = float(np.median([e[2] for e in now_blk]))
                     dt = max((t_now - t_ref) / max(fps, 1.0), 1e-3)
                     speed = float(np.hypot(nx_ - rx_, ny_ - ry_) / dt)
+                    vx_a = (nx_ - rx_) / dt
+                    vy_a = (ny_ - ry_) / dt
+                    try:
+                        vv = self._H_acc[:2, :2] @ np.array([vx_a, vy_a])
+                        vx_c, vy_c = float(vv[0]), float(vv[1])
+                    except Exception:
+                        vx_c, vy_c = vx_a, vy_a
             span_s = ((tr[-1][0] - tr[0][0]) / max(fps, 1.0)) if tr else 0.0
             large = h >= 60
             static = (len(tr) >= self.min_hist and span_s >= self.min_span_s
@@ -183,6 +191,7 @@ class MotionLayer:
                          and float(np.mean(hist)) >= self.confirm_frac
                          and not self._ever_moved.get(tid, False))
             out[tid] = {"diff": round(dm, 4), "speed": round(speed, 2),
+                        "vx": round(vx_c, 2), "vy": round(vy_c, 2),
                         "static": bool(static),
                         "static_confirmed": bool(confirmed), "n": len(tr)}
             if not static and (speed >= 2.0 * self.speed_static

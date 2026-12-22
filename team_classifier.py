@@ -90,6 +90,106 @@ class TeamClassifier:
         self._locked = {}               # tid -> label, once evidence is decisive
         self._other_common = False      # Other-hue shared by many tracks = a team kit
         self._n_clusters = 0
+        # prescan: samples across the whole video before the main pass so the team
+        # colour model is learned up front and stays fixed (stable labels)
+        self._pre_feats = []
+        self._pre_meds = []
+        self._prescan_done = False
+
+    def _torso_feature(self, frame, bbox):
+        """Kit-colour feature of one torso box: [L, 1.5a, 1.5b, gamma-BGR] + raw
+        median BGR (hue rule). Same masks as sample(); used by the prescan."""
+        import cv2
+        x1, y1, x2, y2 = (int(v) for v in bbox)
+        fh, fw = frame.shape[:2]
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(fw, x2), min(fh, y2)
+        if x2 - x1 < 2 or y2 - y1 < 4:
+            return None, None
+        tt = y1 + int((y2 - y1) * self.torso_ratio[0])
+        tb = y1 + int((y2 - y1) * self.torso_ratio[1])
+        if tb <= tt:
+            return None, None
+        torso = frame[tt:tb, x1:x2]
+        if torso.size == 0:
+            return None, None
+        raw_bgr = torso.reshape(-1, 3).astype(np.float32)
+        raw_hsv = cv2.cvtColor(torso, cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(np.float32)
+        lab = cv2.cvtColor(torso, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+        h, s, v = raw_hsv[:, 0], raw_hsv[:, 1], raw_hsv[:, 2]
+        grass = _turf_mask(raw_bgr, raw_hsv)
+        skin = (h <= 25) & (s > 40) & (s < 160) & (v > 95)
+        keep = (~grass) & (~skin) & (v > 45) & (lab[:, 0] > 25)
+        if int(keep.sum()) < 4:
+            return None, None
+        kit_idx = np.flatnonzero(keep)
+        if len(kit_idx) > 200:
+            keep_idx = kit_idx[np.linspace(0, len(kit_idx) - 1, 200).astype(int)]
+        else:
+            keep_idx = kit_idx
+        labm = np.median(lab[keep_idx], axis=0)
+        inv = 1.0 / 1.4
+        tbl = np.array([(i / 255.0) ** inv * 255 for i in range(256)], np.uint8)
+        gtorso = cv2.LUT(torso, tbl)
+        ghsv = cv2.cvtColor(gtorso, cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(np.float32)
+        gk = ~((ghsv[:, 0] >= 30) & (ghsv[:, 0] <= 95) & (ghsv[:, 1] > 45)) \
+            & (ghsv[:, 2] > 45)
+        gidx = np.flatnonzero(gk)
+        if len(gidx) > 200:
+            gidx = gidx[np.linspace(0, len(gidx) - 1, 200).astype(int)]
+        obgr = (gtorso.reshape(-1, 3).astype(np.float32)[gidx].mean(axis=0)
+                if len(gidx) else np.zeros(3, np.float32))
+        feat = np.concatenate([[labm[0], 1.5 * labm[1], 1.5 * labm[2]], obgr])
+        rkeep = ~((h >= 30) & (h <= 95) & (s > 45)) & (v > 45)
+        med = (np.median(raw_bgr[rkeep], axis=0) if int(rkeep.sum()) >= 5 else None)
+        return feat, med
+
+    def prescan_sample(self, frame, bbox):
+        feat, med = self._torso_feature(frame, bbox)
+        if feat is not None:
+            self._pre_feats.append(feat)
+            self._pre_meds.append(med)
+
+    def prescan_fit(self):
+        """Fit the 2-team colour model from the prescan samples and FREEZE it
+        (later live samples vote against these fixed centres; cluster() becomes a
+        no-op so labels never change because the model moved)."""
+        import cv2
+        if len(self._pre_feats) < 12:
+            return False
+        feats = np.array(self._pre_feats, float)
+        other, loose = [], 0
+        for i, m in enumerate(self._pre_meds):
+            if m is None:
+                continue
+            hsv = cv2.cvtColor(np.uint8([[np.clip(m, 0, 255)]]),
+                               cv2.COLOR_BGR2HSV)[0][0]
+            if is_other_kit(hsv):
+                loose += 1
+                other.append(i)
+        keep = np.ones(len(feats), bool)
+        if loose < 0.5 * len(feats) and 0 < len(other) < len(feats) - 4:
+            keep[other] = False
+        data = feats[keep]
+        km = KMeans(n_clusters=2, random_state=0, n_init=5).fit(data)
+        centers = km.cluster_centers_
+        sep = float(np.linalg.norm(centers[0] - centers[1]))
+        d = np.linalg.norm(data - centers[km.labels_], axis=1)
+        rej = d > max(OUTLIER_MIN_DIST, OUTLIER_SEP_FRAC * sep)
+        if rej.any() and int((~rej).sum()) >= 6:
+            km = KMeans(n_clusters=2, random_state=0, n_init=5).fit(data[~rej])
+            centers = km.cluster_centers_
+            sep = float(np.linalg.norm(centers[0] - centers[1]))
+        order = np.argsort(centers[:, 0])
+        self._centers = np.array(centers, float)
+        self._center_names = {int(order[0]): "Team A", int(order[1]): "Team B"}
+        self._sep = sep
+        self._n_clusters = 2          # locks allowed (model is global, not early noise)
+        self._prescan_done = True
+        print(f"  TeamClassifier prescan: fit on {int(keep.sum())} samples, "
+              f"sep {sep:.0f}, A L={centers[order[0]][0]:.0f} "
+              f"B L={centers[order[1]][0]:.0f}")
+        return True
 
     def sample(self, frame, track_id, bbox, frame_idx):
         """Sample centre-torso kit colour (median CIELAB), EXCLUDING pitch

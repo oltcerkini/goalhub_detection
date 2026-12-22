@@ -99,8 +99,12 @@ class BallTrailTracker:
             if t["conf"] < self.high_conf:
                 if net < self.min_move_px or speed < self.min_speed:
                     continue
+            # hits are capped AND low-weight: a long-lived STATIC track (white
+            # shirt at the far sideline) used to dominate the score purely
+            # through hits (0.1*150 ~ 15) and parked the trail forever; a real
+            # moving pass track must outrank it within a few frames
             score = (2.0 * t["conf"] + min(net / 50.0, 5.0)
-                     + 0.1 * t["hits"] - 0.1 * t["missed"])
+                     + 0.03 * min(t["hits"], 50) - 0.1 * t["missed"])
             if score > best_score:
                 best, best_score = t, score
         if best is not None:

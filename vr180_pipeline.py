@@ -109,6 +109,14 @@ PLAY_ZOOM_BLOB_ENABLED = os.environ.get("GH_PLAY_ZOOM_BLOB", "0") == "1"
 PLAY_WASB_ENABLED = os.environ.get("GH_PLAY_WASB", "1") == "1"
 PLAY_WASB_MIN_PROB = 0.30       # heatmap peak prob to emit a candidate
 PLAY_WASB_CONF_SCALE = 0.5      # wide-pass conf range (trail needs motion)
+# Motion-blob ball candidates: static-camera background subtraction (rolling
+# median of past gray frames) -> small compact moving blobs not inside player
+# bodies. Verified on PASC: hits the visually-confirmed ball within 4-6 px.
+BALL_MOTION_BLOB_ENABLED = os.environ.get("GH_BALL_MOTION_BLOB", "1") == "1"
+BALL_MOTION_BLOB_CONF = 0.15
+# Team-colour prescan: sample K frames across the video first, fit the 2-team
+# colour model, and keep it FIXED for the whole run (labels stick to players).
+TEAM_PRESCAN_ENABLED = os.environ.get("GH_TEAM_PRESCAN", "1") == "1"
 PLAY_ZOOM_BLOB_CONF = 0.12      # low conf: trail tracker still needs motion
 # The crop-domain ball fine-tune (datasets/ball_crop_ft) is far more precise on the
 # 42-deg play view (P .94 vs .33, 0 FP on negative crops) but loses confidence on
@@ -485,6 +493,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     frames, ball_trail = [], []
     prev_ball_xy = None        # last emitted ball pos (content px) — guided re-detection
     prev_ball_fidx = -(10 ** 9)
+    guided_only_streak = 0     # frames a trail was sustained ONLY by guided zoom
     last_full_ball_fidx = -(10 ** 9)   # last frame a confident FULL-FRAME hit backed the track
     zv_yaw, zv_pitch, zv_init = 0.0, -25.0, False   # zoom-view camera for ball detection
     zoom_play = PLAY_ZOOM_ENABLED if zoom_play is None else bool(zoom_play)
@@ -520,6 +529,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                      else bool(motion_filter))
     motion_layer = None        # created once W, H are known
     moving_pts = []            # recent ground points of moving players [deque]
+    bg_buf = []                # recent content gray frames (ball motion-blob bg)
+    cap_weight = {}            # tid -> frozen cap priority (stable team labels)
     prev_gray = None           # previous content gray (motion-blob fallback)
     # goal detection (optional; needs a valid calibration with traced goal frames)
     lock = None
@@ -542,6 +553,60 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     team_struct = (TeamStructure((cal or {}).get("pitch"))
                    if (cal and cal.get("quality", {}).get("valid", False)) else None)
     last_cluster_fidx = -(10 ** 9)
+
+    # ---- team-colour prescan: learn the 2 jersey colours across the whole
+    # video BEFORE the main pass, then freeze that model (user idea: colours
+    # must stick to each player for the whole video) --------------------------
+    if TEAM_PRESCAN_ENABLED and team_clf is not None:
+        try:
+            _pc = cv2.VideoCapture(video)
+            _fps0 = _pc.get(cv2.CAP_PROP_FPS) or fps
+            _n0 = int(_pc.get(cv2.CAP_PROP_FRAME_COUNT))
+            _sf = int(round(start_s * _fps0))
+            _rng = max_frames if max_frames else (_n0 - _sf)
+            _rng = max(1, min(int(_rng), _n0 - _sf))
+            _vs = float(vspan) if vspan is not None else None
+            _grid0 = None
+            for _i in range(16):
+                _f = _sf + int((_i + 0.5) * _rng / 16)
+                _pc.set(cv2.CAP_PROP_POS_FRAMES, _f)
+                _ok, _raw = _pc.read()
+                if not _ok:
+                    continue
+                _content, _meta = normalize_frame(_raw, span=span, region=region,
+                                                  fisheye_shift=fisheye_shift)
+                _h, _w = _content.shape[:2]
+                if _vs is None:
+                    _vs = _auto_vspan(_w, _h)
+                if _grid0 is None:
+                    _grid0 = build_grid(span, 60.0, _vs)
+                _dets0 = []
+                for _timg, _tyaw, _tpitch, _tfov, _ttid in tile_equirect(
+                        _content, _grid0, span, vspan=_vs):
+                    _r = player_model.predict(_timg, imgsz=1280,
+                                              conf=player_conf, verbose=False)[0]
+                    if _r.boxes is None:
+                        continue
+                    for _c2, _s2, _b2 in zip(
+                            _r.boxes.cls.cpu().numpy().astype(int),
+                            _r.boxes.conf.cpu().numpy(),
+                            _r.boxes.xyxy.cpu().numpy()):
+                        if _c2 == 0:
+                            _dets0.append({"tile_id": _ttid, "yaw": _tyaw,
+                                           "pitch": _tpitch, "fov": _tfov,
+                                           "bbox": tuple(map(float, _b2)),
+                                           "conf": float(_s2), "cls": 0})
+                if _dets0:
+                    _merged0, _ = merge_to_equirect(_dets0, span, _w, _h,
+                                                    criterion="center",
+                                                    vspan=_vs)
+                    for _m0 in _merged0:
+                        team_clf.prescan_sample(_content, _m0["bbox"])
+            _pc.release()
+            team_clf.prescan_fit()
+        except Exception as _e:                     # noqa: BLE001
+            if verbose:
+                print(f"  team prescan failed: {_e}")
     writer = None
     fwriter = None
     cam_yaw, cam_pitch = 0.0, -30.0      # virtual follow-camera state (deg)
@@ -887,6 +952,27 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         if abs(_x) > pitch_half[0] + 1.0 or abs(_z) > pitch_half[1] + 1.0:
                             continue
                     tracks.append(rec)
+        # duplicate-box suppression: two track ids on the same person (IoU>=0.55)
+        # rendered as doubled/ghost boxes -> keep the higher-confidence box
+        if len(tracks) > 1:
+            _kept = []
+            for p in sorted(tracks, key=lambda q: (-float(q.get("conf", 0.0)),
+                                                   int(q["id"]))):
+                b = p["bbox"]
+                dup = False
+                for k in _kept:
+                    c = k["bbox"]
+                    xi1, yi1 = max(b[0], c[0]), max(b[1], c[1])
+                    xi2, yi2 = min(b[2], c[2]), min(b[3], c[3])
+                    inter = max(0.0, xi2 - xi1) * max(0.0, yi2 - yi1)
+                    ua = (b[2] - b[0]) * (b[3] - b[1]) \
+                        + (c[2] - c[0]) * (c[3] - c[1]) - inter
+                    if ua > 0 and inter / ua >= 0.55:
+                        dup = True
+                        break
+                if not dup:
+                    _kept.append(p)
+            tracks = sorted(_kept, key=lambda q: int(q["id"]))
         # motion layer (layer C): drop people who never moved and sit far from
         # the moving players (seated spectators / standing staff) — zero-trace
         # off-pitch filter; moving players feed the play-point cloud.
@@ -897,6 +983,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
             for p in tracks:
                 r = mres.get(p["id"], {})
                 p["motion_speed"] = r.get("speed")
+                p["motion_vel"] = [r.get("vx", 0.0), r.get("vy", 0.0)]
                 if (r.get("speed") or 0.0) >= 8.0:
                     track_moving[p["id"]] = track_moving.get(p["id"], 0) + 1
                 if r.get("static_confirmed"):
@@ -926,6 +1013,23 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
 
         # ball: low-confidence full-frame candidates -> temporal trail tracker
         ball_rec = None
+
+        def _ball_conf_cap(cx_, cy_, cf):
+            """A static white object far BEYOND the pitch (ground-ray position
+            >4 m past the lines, e.g. a far-sideline white shirt) read high conf
+            from the wide model and parked the trail. Cap its conf below the
+            tracker's high-conf bypass so only something that MOVES there can
+            become the trail (an airborne ball also moves)."""
+            if metric and metric["valid"] and pitch_half is not None:
+                try:
+                    _mp = metric["to_pitch"](cx_, cy_)
+                    if _mp and (abs(_mp[0]) > pitch_half[0] + 4.0
+                                or abs(_mp[1]) > pitch_half[1] + 4.0):
+                        return min(float(cf), 0.45)
+                except Exception:
+                    pass
+            return float(cf)
+
         if ball_model is not None:
             # For converted dual-fisheye clips the raw frame is not in the same
             # (linear) space as the content, so run the ball model on content.
@@ -959,7 +1063,60 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         if metric["on_pitch"](cx, cy) is False:
                             continue
                     cands.append({"x": cx, "y": cy, "w": w, "h": h,
-                                  "conf": float(s)})
+                                  "conf": _ball_conf_cap(cx, cy, s)})
+            # motion-blob ball candidates: static-camera background subtraction
+            # (rolling median of past content frames) -> bright compact moving
+            # blobs. SUSTAIN-ONLY: a global spray (~25/frame) fragmented the
+            # tracker and triggered wrong locks — blobs are only injected within
+            # 90 px of a live trail (acquisition stays with the models).
+            if BALL_MOTION_BLOB_ENABLED:
+                try:
+                    _g = cv2.cvtColor(proc, cv2.COLOR_BGR2GRAY)
+                    if fidx % 2 == 0:
+                        bg_buf.append(_g)
+                        if len(bg_buf) > 16:
+                            bg_buf.pop(0)
+                    if (len(bg_buf) >= 8 and prev_ball_xy is not None
+                            and 0 <= fidx - prev_ball_fidx <= 6):
+                        _bg = np.median(np.stack(bg_buf, 0), axis=0).astype(np.int16)
+                        _gb = _g.astype(np.int16)
+                        _mb = ((_gb - _bg) > 22).astype(np.uint8)   # brighter only
+                        if trace_poly is not None:
+                            _pm = np.zeros((H, W), np.uint8)
+                            cv2.fillPoly(_pm, [np.asarray(trace_poly, np.int32)], 1)
+                            _pm = cv2.dilate(_pm, np.ones((25, 25), np.uint8))
+                            _mb &= _pm
+                        else:
+                            _mb[:int(H * 0.40), :] = 0
+                        _pbx, _pby = prev_ball_xy
+                        _nb, _lb, _sb, _cb = cv2.connectedComponentsWithStats(_mb, 8)
+                        for _i in range(1, _nb):
+                            _x, _y, _w, _h, _a = _sb[_i]
+                            if not (3 <= _a <= 120 and 2 <= _w <= 16
+                                    and 2 <= _h <= 16):
+                                continue
+                            if not (0.55 <= _w / max(_h, 1) <= 1.8):
+                                continue
+                            if _a / max(_w * _h, 1) < 0.5:
+                                continue
+                            _cx, _cy = _cb[_i]
+                            if np.hypot(_cx - _pbx, _cy - _pby) > 90.0:
+                                continue
+                            _inb = False
+                            for p in tracks:
+                                bx1, by1, bx2, by2 = p["bbox"]
+                                bw, bh = bx2 - bx1, by2 - by1
+                                if (bx1 + 0.15 * bw) <= _cx <= (bx2 - 0.15 * bw) \
+                                        and by1 <= _cy <= (by1 + 0.85 * bh):
+                                    _inb = True
+                                    break
+                            if _inb:
+                                continue
+                            cands.append({"x": float(_cx), "y": float(_cy),
+                                          "w": float(_w), "h": float(_h),
+                                          "conf": BALL_MOTION_BLOB_CONF})
+                except Exception:
+                    pass
             # play-view ball (layer A): the zoomed play crop makes the ball
             # broadcast-sized; candidates mapped back to content px.
             if zoom_play and zp_view is not None and PLAY_ZOOM_BALL_ENABLED:
@@ -979,7 +1136,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     if any(_in_player_body(ex, ey, p["bbox"]) for p in tracks):
                         return
                     zc.append({"x": float(ex), "y": float(ey), "w": ew, "h": eh,
-                               "conf": float(conf_v)})
+                               "conf": _ball_conf_cap(ex, ey, conf_v)})
 
                 rzb = play_ball_model.predict(zp_view, imgsz=BALL_IMGSZ,
                                               conf=PLAY_ZOOM_BALL_CONF,
@@ -1163,8 +1320,55 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                         if blob is not None:
                             extra.append(blob)
                     if extra:
-                        cands = merge_candidates(cands + extra, radius=14.0)
+                        # same verification as the other ball sources: the zoom
+                        # re-detector returns RAW conf (0.8+) and bypassed both
+                        # the trace ROI and the beyond-pitch conf cap — a white
+                        # object past the far line got locked onto (parked trail)
+                        _ex2 = []
+                        for c in extra:
+                            if trace_poly is not None\
+                                    and cv2.pointPolygonTest(
+                                        trace_poly,
+                                        (float(c["x"]), float(c["y"])),
+                                        True) < -20.0:
+                                continue
+                            if any(_in_player_body(c["x"], c["y"], p["bbox"])
+                                   for p in tracks):
+                                continue
+                            c = dict(c)
+                            c["conf"] = _ball_conf_cap(c["x"], c["y"], c["conf"])
+                            _ex2.append(c)
+                        if _ex2:
+                            cands = merge_candidates(cands + _ex2, radius=14.0)
             best = ball_tracker.update(fidx, cands)
+            if os.environ.get("GH_BALL_DEBUG") == "1":
+                _top = sorted(cands, key=lambda c: -c["conf"])[:6]
+                print(f"  [balldbg f{fidx}] n={len(cands)} top="
+                      f"{[(round(c['x']), round(c['y']), round(c['conf'], 2)) for c in _top]}",
+                      flush=True)
+                if best is not None:
+                    print(f"      -> best ({round(best['x'])},{round(best['y'])}) "
+                          f"c{round(best['conf'], 2)} hits {best['hits']}", flush=True)
+            if best is not None:
+                bx, by = float(best["x"]), float(best["y"])
+                # self-confirmation guard: guided zoom only re-detects around the
+                # previous ball, so a wrong lock can sustain itself forever. If a
+                # track has had NO primary-source (wide / play-view / blob / WASB)
+                # candidate within 20 px for >1.5 s, drop the lock and re-acquire.
+                _prim = any(np.hypot(c["x"] - bx, c["y"] - by) <= 20.0
+                            and float(c.get("conf", 0)) >= 0.10
+                            for c in cands_full)
+                if _prim:
+                    guided_only_streak = 0
+                else:
+                    guided_only_streak += 1
+                if guided_only_streak > 45:
+                    ball_tracker.reset()
+                    guided_only_streak = 0
+                    prev_ball_xy = None
+                    prev_ball_fidx = -(10 ** 9)
+                    last_full_ball_fidx = -(10 ** 9)
+                    best = None
             if best is not None:
                 bx, by = float(best["x"]), float(best["y"])
                 prev_ball_xy = (bx, by)
@@ -1215,19 +1419,25 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     team_clf.sample(zp_view, p["id"], vb["view"], fidx)
                 else:
                     team_clf.sample(proc, p["id"], p["bbox"], fidx)
-            if (team_clf.n_ready_tracks >= 8
+            if (not getattr(team_clf, "_prescan_done", False)
+                    and team_clf.n_ready_tracks >= 8
                     and fidx - last_cluster_fidx >= 96):
-                team_clf.cluster()          # first as soon as enough tracks are ready
+                team_clf.cluster()          # only when no frozen prescan model
                 last_cluster_fidx = fidx
         _roles = team_struct.roles() if team_struct is not None else {}
         _gk_team = (team_struct.gk_teams(team_clf.get_team)
                     if (team_struct is not None and team_clf is not None) else {})
 
         def _cap_weight(tid):
-            # verification layer: wide x zoom cross-confirmed tracks (agreement)
-            # and clearly-moving tracks outrank unconfirmed / static ones when the
-            # <=10 per team cap picks who keeps a team label
+            # verification layer + STABILITY: the priority is computed once per
+            # track (when it reaches 10 samples) and then frozen, so the <=10 cap
+            # keeps the same tracks labelled across frames (no Team<->Unknown
+            # flicker). Priority: wide x zoom confirmed > moving > sample count.
             tid = int(tid)
+            if tid in cap_weight:
+                return cap_weight[tid]
+            if team_clf is None or team_clf.sample_count(tid) < 10:
+                return -1
             ag = track_agree.get(tid)
             agr = (ag[0] / max(ag[1], 1)) if ag else 0.0
             w = 0
@@ -1235,7 +1445,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 w += 200000
             if track_moving.get(tid, 0) >= 5:
                 w += 100000
-            return w + (team_clf.sample_count(tid) if team_clf is not None else 0)
+            w += team_clf.sample_count(tid)
+            cap_weight[tid] = w
+            return w
 
         # <=10 outfield/team per frame (11 incl. a goalkeeper; refs/GKs are Other)
         _flabels = (frame_labels(tracks, team_clf.get_team, _roles,
@@ -1267,6 +1479,17 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                 org = (x1, max(16, y1 - 6))
                 cv2.putText(vis, tag, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.putText(vis, tag, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 1, cv2.LINE_AA)
+                # motion layer made visible: cyan arrow = ground-point velocity
+                # (camera-compensated, px/s * 0.35 s) for clearly moving tracks
+                _mv = p.get("motion_vel")
+                if _mv and (p.get("motion_speed") or 0.0) >= 8.0:
+                    _gx, _gy = (x1 + x2) // 2, y2
+                    _ex = int(_gx + float(_mv[0]) * 0.35)
+                    _ey = int(_gy + float(_mv[1]) * 0.35)
+                    if abs(_ex - _gx) + abs(_ey - _gy) >= 4:
+                        cv2.arrowedLine(vis, (_gx, _gy), (_ex, _ey),
+                                        (255, 255, 0), 2, cv2.LINE_AA,
+                                        tipLength=0.25)
             if anchor_draw:
                 # goal mouth anchored to the real painted goal (tracked trace),
                 # drawn ON TOP of the player boxes in a distinct colour so it reads.

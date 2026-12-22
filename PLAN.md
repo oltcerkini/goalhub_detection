@@ -340,6 +340,95 @@ in the 150-frame uncalibrated window; pitch dims saved are 105×68 (the overlay'
 penalty box/halfway/circle matched the paint so the field is 11v11-marked).
 `out/_pasc_cal.mp4`, `_pasc_cal_follow.mp4`.
 
+**12-22 (user feedback on the calibrated video) — fixes:**
+Diagnosis on `_pasc_cal.json`: (a) 58/63 tracks change team label (577 changes;
+cap Team↔Unknown toggling via dynamic weights, some A↔B); (b) GK per frame mean
+3.8/max 7 (roles flagged every fragment in a box); 1331 duplicate box pairs
+IoU>0.5; 7 short ghost tracks; track gaps ~5800 frames; (c) ball trail 365 pts
+but visually on socks/empty grass (90% inside pitch though; cal vs uncalib
+trails differ 155 px median).
+Fixes shipped: (1) **Team-class prescan** (`TeamClassifier.prescan_sample/fit`):
+24 frames across the video, play-view detection, fit 2-team colour model ONCE
+and freeze it (`_prescan_done` → live cluster() skipped); live votes against the
+frozen model; (2) **sticky cap weight** (computed once at 10 samples, frozen) —
+no cap flicker; (3) duplicate-box suppression IoU≥0.55 keep higher conf;
+(4) single GK per goal side in `TeamStructure.roles()`; (5) **motion-blob ball
+candidates** (rolling median of past 16 gray frames, |diff|>22, compact blobs
+area 3–160/≤18 px, player-core exclusion, inside trace ROI; conf 0.15) — hit
+the visually-confirmed ball within 4–6 px on all 3 test frames where detectors
+missed. Test run `out/_val150_v2.*` (calibrated 668–673 s).
+
+**12-22 v2 run debug + extra fixes → v3 test:** v2 (val150): dups 1331→**0**,
+GK/frame 3.8→**1.9** (max 2), players 22.7/f, label changes 577→158 (150f) BUT:
+(1) prescan never fit (aimed the crop at the turf centroid = empty near grass,
+0 player detections) → switched prescan to the TILE grid (16 frames × 10 tiles,
+~45 s); (2) ball trail parked at (1348,777) conf 0.81 = a white object BEYOND
+the far line (metric ground-ray z=-54.8 vs half-width 34 → 21 m off pitch) read
+by the wide model above the tracker's high-conf bypass; tracker score's
+`0.1*hits` gave a 150-hit static track ~+15 and it dominated. Fixes:
+`_ball_conf_cap` — candidates whose metric ground point is >4 m beyond the
+pitch get conf capped to 0.45 (airborne ball still moves → trackable; static
+white objects can't park the trail); BallTrailTracker hits capped at 50 in the
+score. `out/_val150_v3.*` + `out/_reg_goal_v3.json` running.
+
+**12-22 v3 results + ball park root cause + research outputs.**
+v3 (`_val150_v3.json`): prescan fit on **535 samples, sep 147 (A L57 / B L180)**
+→ label changes 158→**55** (mostly 1-2 early Unknown→Team + a few Other↔Team from
+the hue-consistency rule), GK/f **1.88 (max 2)**, dups **0**, players/f 22.7.
+Barca goal regression with v3 changes **PASS** (1284.35 + shot).
+Ball STILL parked at (1348,777) conf 0.81 → debug (`GH_BALL_DEBUG=1`): a
+motion-blob candidate (0.15) at a white object beyond the far line won one frame
+(20039), then the **guided-zoom re-detector** around the new prediction returned
+RAW conf 0.83 (no trace-ROI/pitch-cap/player-body filter) → self-sustaining.
+Fix: guided-zoom `extra` candidates now go through the same trace-ROI,
+player-body and `_ball_conf_cap` checks (v4 run `_val150_v4.json`).
+Research outputs (12-22 agents), recorded for the fine-tune queue:
+- Jersey model: SigLIP-base (Apache-2.0) / DINOv2 ViT-S (Apache-2.0) frozen
+  embeddings + small MLP head on torso crops; label tracks with canonical kit
+  colour + role; our crops collector `scripts/build_jersey_dataset.py`.
+- Datasets (permissive, HF): trackbench/soccertrack_v2 (CC BY 4.0, 3.5 GB, 4K
+  panoramic + MOT boxes), Totorotibo84 box2boxcam ball (CC BY 4.0, 917 MB, 2.4k
+  sideline images), martinjolif football-player-detection (CC BY 4.0, 372),
+  football-ball-detection (CC BY 4.0, 1.2k), keremberke/football-object-
+  detection (CC BY 4.0, 1.2k), Voxel51 segmentation (CC0). Downloads started to
+  `datasets_ext/`.
+- Enhancement/prediction: Real-ESRGAN x4 (BSD-3) on zoomed crops for low-conf
+  frames only; SCI (MIT) for dark crops; KF CV → parabolic prediction after
+  misses with age-scaled gate; **coherent 7–9-frame crop stacking along the
+  predicted trajectory** (√N SNR boost, ~30 lines OpenCV); declare ball lost
+  at ~15 misses. Frame interpolation not recommended for detection.
+
+**12-22 ball parking — v4/v5/v6 debugging (trail still parked at (1348,777)):**
+- v4: guided-zoom candidates filtered (trace ROI / player-body / conf-cap) →
+  parked point conf dropped 0.83→0.44 but trail STILL parked.
+- Tracker scoring: hits weight 0.1→0.03 (cap 50) + `guided_only_streak`:
+  a trail sustained ONLY by guided zoom (no primary candidate within 20 px) for
+  >45 frames (~1.5 s) is reset → v5 re-acquired the real ball after reset
+  (20116 (1490,878) vs GT (1510,881)) but the initial park remained.
+- Debug trace f20021-20048 (`GH_BALL_DEBUG=1`): at f20036 the motion-blob
+  buffer fills → 23-39 low-conf candidates/frame; the tracker's best hops
+  between blob chains (775,866)→(1196,828)→(1348,779); at f20040 guided zoom
+  around the wrong pick gives 0.45 → sustained. Real ball candidates exist at
+  0.2-0.27 ((725,881) f20040 → (783,868) f20043, the pass) but get fragmented
+  by the blob spray.
+- v6: motion blob becomes SUSTAIN-ONLY (brighter-than-bg only, compact, within
+  90 px of the live trail; no global spray) + v4/v5 fixes. Run `_val150_v6.json`.
+  **v6 RESULT — parking fixed:** trail 133 pts (conf≥0.3 71) follows the real
+  pass: 20038 (688,892) → 20048 (885,838) → 20080 (1301,843) [18 px from the
+  confirmed ball] → 20120 (1509,879) [**2 px** from the confirmed ball] → 20128
+  (1534,882); crop check: circles on/next to the ball during the pass (10–20 px
+  lag early when fast, within 2–8 px mid-pass); loses again after 20145. Motion
+  arrows (cyan, camera-compensated velocity) now drawn in the annotated render;
+  `motion_vel` in json. Barca goal regression `_reg_goal_v6.json` running.
+- Far-player research (agent): boundary-aware adaptive tiling + train on exact
+  tile distribution (AP_S +0.03); dedicated high-res horizon tiles 1536-1792;
+  YOLO26 P2 stride-4 head; minified-player synthetic far-band augmentation;
+  RF-DETR (Apache-2.0) high-res teacher distillation; skip full-frame SR.
+- Datasets downloading: COCO2017 20 GB, SoccerTrack v2 3.5 GB, box2boxcam,
+  football-player/ball, keremberke, Voxel51, LibreYOLO, RacketVision 7.5 GB,
+  TeamTrack 8 GB (fisheye/drone), LVIS. Jersey CNN trained (0.920 LOO Barca vs
+  0.893; cross-clip transfer weak → needs multi-clip data).
+
 **12-20 user additions:** team colour must come from the **jersey TOP only** (never
 shorts/socks) → `TeamClassifier` torso band (0.15, 0.55) → **(0.15, 0.50)**.
 Band sweep (`scripts/exp_jersey_band.py`, 6 bands × 2 passes): Barca GT + PASC
