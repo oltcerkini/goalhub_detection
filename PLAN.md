@@ -298,6 +298,129 @@ in the cap priority, all 10 edge/sideline tracks (x<150 or x>2100) went from
 Team A/B labels → Unknown (were 6 team-coloured tracks in pb5); per-frame
 Team A 9.4 / Team B 9.3 unchanged (max 10); ball 134 unchanged, players 40.1.
 
+## MASTER TODO (user order 2026-12-22: step by step, forget nothing)
+
+1. **DATA** — download all permissive datasets (in progress, 3 HF chains):
+   COCO2017 20 GB, SoccerTrack v2 3.5 GB, RacketVision 7.5 GB, TeamTrack 8 GB,
+   box2boxcam, football-player/ball-detection, keremberke, Voxel51, LibreYOLO,
+   LVIS. Then convert COCO/YOLO/MOT/CSV into player/ball/jersey training sets.
+2. **ENHANCEMENT** (user idea): enhance frames/crops when players or ball are
+   hard to see — test CLAHE/unsharp/gamma/upscale (+ Real-ESRGAN x4 BSD-3, SCI
+   MIT for dark) on the predicted crop vs raw on confirmed frames; wire the win.
+3. **TEMPORAL PREDICTION** (user idea): from confident ball/player history
+   predict the next frames (KF constant-velocity → parabolic after misses),
+   search/enhance the predicted crop (coherent 7–9-frame trajectory-aligned
+   stacking), reset/honest "lost" after ~15 misses.
+4. **FINE-TUNE PLAYERS r5**: all new data (TeamTrack fisheye/drone 4.14M boxes,
+   football-player-detection, keremberke, COCO person subset, box2boxcam
+   negatives) + synthetic far-band minified players + far-player research
+   (boundary-aware adaptive tiling, dedicated 1536–1792 px horizon tiles,
+   YOLOv26 P2 head, RF-DETR teacher). Validate crop-val/tile-val/PASC/goal.
+5. **FINE-TUNE BALL**: box2boxcam, football-ball-detection, SoccerTrack v2 ball,
+   RacketVision, synthetic pastes + mined hard negatives (socks/shoes/white
+   objects). Eval on human-click GT + Barca goal + PASC pass.
+6. **FINE-TUNE JERSEY/TEAM**: cross-clip model on SoccerTrack v2 team_side
+   labels + Barca GT + our torso crops (SigLIP/DINOv2 embeddings + head, or CNN);
+   integrate as evidence in prescan/votes; validate Barca + PASC.
+7. Keep Barca goal regression PASS after every tracker/model change
+   (`out/_reg_goal_v6.json` pending check).
+
+**Step 2 ENHANCEMENT — done, measured NEGATIVE; default changed.**
+- On the predicted ball crop (guided zoom, 12 confirmed/clicked frames):
+  raw 3x bicubic upscale = med 0.5 px, 12/12 ≤8 px (the guided-zoom patch is
+  already near-perfect when the prediction is right); CLAHE / CLAHE+unsharp /
+  4x = 0.92 ≤8 px → no gain.
+- Night clip (DDWOLVES) A/B whole pipeline, 20f @60s: `--enhance none` →
+  players/f **29.4**, ball **11**; `--enhance auto` (CLAHE) → 27.9, ball **0**.
+  Tile test: raw 2.0 dets/tile (conf .45) vs CLAHE 1.4 vs gamma+CLAHE 1.0.
+- → `ENHANCE` default changed "auto" → **"none"** (CLAHE stays selectable).
+  Real-ESRGAN/SCI remain untested (only worth it if a use-case beats raw).
+
+**Barca goal regression v6 (after tracker scoring / guided-only reset / blob
+sustain-only): PASS** — GOAL left 1284.35 trusted + shot 1284.26→goal; 26.7
+players/f, ball 105 (`out/_reg_goal_v6.json`).
+
+**Step 3 TEMPORAL PREDICTION — implemented (v7 test running).**
+- `BallTrailTracker`: constant-acceleration term (ax/ay EMA, capped ±30) in
+  the position prediction — a kicked ball accelerates; plain CV lagged 10–20 px
+  on fast starts (verified tracker tests pass).
+- Guided zoom now aims at the VELOCITY-EXTRAPOLATED position of the last ball
+  (`prev_ball_vel` stored at emit) and widens window/gate with the gap
+  (win 180·(1+0.12·dt), gate 60+18·dt), up to 8 missed frames.
+- `out/_val150_v7.*` + `out/_reg_goal_v7.json` running.
+- Next in step 3: coherent stacking (7–9 trajectory-aligned crops averaged) for
+  low-conf ball frames; declare lost after ~15 misses.
+- **v7 RESULT — NEGATIVE, reverted:** trail vs pb4 reference median 16→49 px
+  (within 25 px 53%→35%); checkpoints 20040 84, 20080 25, 20120 60 (v6: 84,
+  18, 2). Acceleration prediction + velocity-extrapolated widened guided-zoom
+  both reverted → code = validated v6 (goal regression PASS at `_reg_goal_v6`).
+- **Step 1/4/5 data conversions done:** `scripts/convert_ext_datasets.py` →
+  `datasets_ext/player_r5_ext` (2114/660: football_player_det + keremberke
+  player + SoccerTrack v2 panoramic 10×4-min clips 120 frames each resized
+  1280w) and `datasets_ext/ball_r5_ext` (3075/881: football_ball_det +
+  keremberke football + box2boxcam). Merged: `datasets/ball_r5` 4217/924
+  (ball_crop_ft2 + ext), `datasets/player_r5` 8690/1774 (ft3 + ext).
+  Training chain launched: **ball r5** (from ball_detector_yolo26m_1280.pt,
+  20 ep) → **player r5** (from yolo26l_vr180.pt, 12 ep) ~3.5 h total.
+  Note: SoccerTrack v2 ungated repack has NO team labels (only player boxes);
+  team-labelled cross-clip data unavailable → jersey via synthetic recolour
+  augmentation + our crops.
+- **Coherent stacking (`ball_zoom.stack_detect_candidates`, 12-22):** k=7 hit
+  ≤20 px vs pb4 reference 18%, k=5 25%, k=3 **44%** (median 24 px) around the
+  lagging v6 prediction — fast pass smears the stack; no clear win over the
+  single-frame guided zoom (which finds the ball at 0.5 px once the prediction
+  is right). Kept as an opt-in helper, NOT wired into the default trail.
+- **Snap-to-ball refinement NEGATIVE:** guided zoom around the v6 trail each
+  frame (win 80, gate 35) made positions WORSE vs the pb4 reference (median
+  5→16 px) — the trail itself is the cleaner estimate (v6 trail vs pb4 over the
+  pass: median 5 px, within 25 px 60%). Not wired.
+- **Dedicated 40° horizon-band tiles NEGATIVE for far players (r4):** PASC
+  f20050/20150 — 60° tiles far-band 30/29 dets vs 40° band 25/24 (overlap
+  23/21, only 2-3 extra) and 8 extra predicts/frame. The 42° play-view crop
+  already provides the zoomed far-player coverage (and r5 is trained on 42°
+  crops). Not adopted.
+
+**Jersey model status (step 6):** CNN trained on Barca hand GT — leave-one-window-
+out **0.920** (team 53/54) vs rule-based 0.893. Cross-clip transfer weak (PASC
+agreement ~0.57, night ~0.44) because the CNN only saw one match's kits and A/B
+are clip-relative. DINOv2 ViT-S/14 embeddings (Apache-2.0, frozen, 56×56)
++ KMeans on the same Barca GT: team acc 42/54 = 0.778 → NEGATIVE (worse than
+Lab colour KMeans) — not adopted. Cross-clip team-labelled data unavailable
+(SoccerTrack v2 repack has no team labels) → jersey stays prescan Lab model;
+next option: synthetic recolour augmentation or per-clip self-training.
+
+**12-22/23 — fine-tunes r5 trained.**
+- **Ball r5** (`ball_detector_yolo26m_1280_r5.pt`, from baseline, ball_r5 4217/924,
+  20 ep, trainer mAP50 .717): on the human-click GT play-view frames median
+  **6.3 px** (≤10 .62, ≤25 .69) vs crop2 8.5 px (≤10 .69) / baseline 188 px —
+  roughly on par with crop2. Pipeline trail test (PASC, `--ball-model r5`) running.
+- **Player r5** (`yolo26l_vr180_r5.pt`, from r4, player_r5 10,965/2,099 =
+  ft3 + SoccerTrack v2 panoramic + keremberke + football-player-detection + COCO
+  person 2.6k; 12 ep, trainer mAP50 .914): head-to-head on the shared ft3 val
+  splits — crop-val r4 F1 .872 (P .825 R .924) vs r5 .871 (P .830 R .916);
+  tile-val .799 vs .800 → **parity** (no regression, 2.4× more diverse data).
+  Real-footage validation running: `out/_val150_p5.json` (PASC with r5),
+  `out/_val150_b5.json` (PASC with ball r5), `out/_reg_goal_p5.json` (Barca goal
+  with r5).
+- TeamTrack fisheye converted → `datasets_ext/player_r6_ext` (1,216/190) for a
+  later pass; RacketVision deferred (frames not extracted in download).
+
+**12-23 — r5 real-footage checks + CRITICAL team bug found & fixed.**
+- Player r5 on PASC 150f: players/f 22.8→23.3, tracks 50→55, Barca goal with r5
+  **PASS** (1284.35 + shot), Barca players/f 26.7→27.3. Ball r5 trail (PASC):
+  144 pts but conf≥0.3 32 (confidences lower than baseline); vs pb4 reference
+  median 5 px / 60% within 25 (v6: 16 px / 53%) BUT the 3 confirmed checkpoints
+  worse (20040 d142 vs 84, 20080 d43 vs 18, 20120 d1 vs 2) → mixed, NOT promoted;
+  ball baseline + crop2 stay.
+- **BUG (found in the r5 analysis):** after the prescan rewrite, ALL calibrated
+  PASC runs (v3-v6, p5) labelled most players **"Other"** — `prescan_fit` never
+  set `_other_common`, so the live hue rule (`_is_other_track`, polluted by dry
+  grass in the green-only medians) overrode the correct Team A/B colour votes.
+  Fix: `_other_common = loose >= 0.5 * len(feats)` in prescan_fit (same rule as
+  live cluster()). 24-frame check after fix: Team A 109 / Team B 90 frames,
+  14A/10B tracks, no Other flood. Re-validation `out/_val150_r5fix.*` running.
+  (The earlier "labels stable: 55 changes" was stability of mostly-Other labels.)
+
 **12-22 — remaining-gaps investigation:**
 - *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy
   (L 66–103), team B white/red (L 112–184); "Other" mostly genuine: hue rule

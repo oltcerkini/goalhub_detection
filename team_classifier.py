@@ -168,7 +168,13 @@ class TeamClassifier:
                 loose += 1
                 other.append(i)
         keep = np.ones(len(feats), bool)
-        if loose < 0.5 * len(feats) and 0 < len(other) < len(feats) - 4:
+        # a hue shared by half the samples is a TEAM KIT / dry-grass pollution,
+        # not a referee/keeper marker: same rule as live cluster() — without it
+        # the live hue rule voted "Other" for almost every PASC track (found
+        # 12-23: the votes' colour distance said Team A/B correctly but the
+        # polluted medians overrode them)
+        self._other_common = loose >= 0.5 * len(feats)
+        if not self._other_common and 0 < len(other) < len(feats) - 4:
             keep[other] = False
         data = feats[keep]
         km = KMeans(n_clusters=2, random_state=0, n_init=5).fit(data)
