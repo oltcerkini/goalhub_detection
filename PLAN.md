@@ -421,6 +421,20 @@ next option: synthetic recolour augmentation or per-clip self-training.
   14A/10B tracks, no Other flood. Re-validation `out/_val150_r5fix.*` running.
   (The earlier "labels stable: 55 changes" was stability of mostly-Other labels.)
 
+**12-23 — r5 promotion decision: NOT promoted (parity/mixed).**
+`out/_val150_r5fix.*` (r5 player + fixed teams, calibrated PASC 150f): teams
+recovered — per-frame Team A 9.2 (max 10) / Team B 7.0 (max 10) / GK 1.9,
+tracks 30A/14B/0 Other, labels A 1383 / B 1045 / GK 282 / Unknown 784; frame
+671.7 view confirms red on dark kit, blue on white kit, cyan motion arrows.
+Residual flicker: Unknown↔Team boundary toggles at the ≤10 cap (e.g. t21 23
+changes) + a couple of A↔B on 2 tracks. Ball trail vs pb4 reference: v6 (r4)
+med 16 px / 53% vs r5 39 px / 38% — r5 player perturbs the trail worse; ball r5
+with r4 player: med 5 px / 60% (better mid-pass) but checkpoints worse
+(20040 d142) → mixed. Decision: keep defaults r4 player + baseline ball engine +
+crop2 play-view ball; r5 weights kept on disk (`yolo26l_vr180_r5.pt`,
+`ball_detector_yolo26m_1280_r5.pt`) for reference — the big-data r5 fine-tunes
+gave parity on val but no measured win on real footage.
+
 **12-22 — remaining-gaps investigation:**
 - *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy
   (L 66–103), team B white/red (L 112–184); "Other" mostly genuine: hue rule
