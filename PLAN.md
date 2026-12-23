@@ -435,6 +435,17 @@ crop2 play-view ball; r5 weights kept on disk (`yolo26l_vr180_r5.pt`,
 `ball_detector_yolo26m_1280_r5.pt`) for reference — the big-data r5 fine-tunes
 gave parity on val but no measured win on real footage.
 
+**12-23 plan (user: "now what"):** (1) **far-player fine-tune r6** — SoccerTrack
+v2 rebuilt as NATIVE-resolution 1280×720 crops around the play
+(`scripts/convert_soccertrack_crops.py`: native boxes 34–74 px = our zoom-crop
+domain; the earlier 1280-wide resize shrank them to 11–25 px which is why r5
+didn't gain on far players) + TeamTrack fisheye + ft3 → train r6 from r4, eval
+far-player recall; (2) team polish — **cap membership now sticky**
+(`track_final_label`: an already-coloured track never greys out at the ≤10 cap
+boundary); synthetic-recolour cross-clip jersey training idea; (3) ball polish —
+mine hard negatives (socks/white objects) for crop2; acquisition-lag work;
+(4) app end-to-end check on PASC with the new calibration.
+
 **12-22 — remaining-gaps investigation:**
 - *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy
   (L 66–103), team B white/red (L 112–184); "Other" mostly genuine: hue rule

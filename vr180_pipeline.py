@@ -275,7 +275,11 @@ def _trajectory_goal(lock_trail, players_by_idx, goal_pose, side, W, H, span, vs
     return e
 
 
-ENHANCE = "auto"
+# Enhancement measured NEGATIVE (12-22): on night clips raw beats CLAHE
+# (players/f 29.4 vs 27.9, ball 11 vs 0) and on the predicted ball crop raw 3x
+# upscale is best (12/12 <=8 px vs 0.92 for CLAHE/unsharp). Default = none;
+# --enhance auto/clahe remain selectable.
+ENHANCE = "none"
 ENHANCE_DARK_MEAN = 70.0      # night clip content ~52; overcast day ~92
 ENHANCE_DARK_FRAC = 0.45
 
@@ -459,6 +463,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     track_hits = {}
     track_agree = {}           # tid -> [agree_hits, total] (wide+zoom cross-confirm)
     track_moving = {}          # tid -> frames with motion_speed >= 8 (cap priority)
+    track_final_label = {}     # tid -> sticky "Team A"/"Team B" (cap membership)
     enh_counts = {"none": 0, "clahe": 0}
 
     cap = cv2.VideoCapture(video)
@@ -493,6 +498,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     frames, ball_trail = [], []
     prev_ball_xy = None        # last emitted ball pos (content px) — guided re-detection
     prev_ball_fidx = -(10 ** 9)
+    prev_ball_vel = (0.0, 0.0)   # last emitted ball velocity (px/frame)
     guided_only_streak = 0     # frames a trail was sustained ONLY by guided zoom
     last_full_ball_fidx = -(10 ** 9)   # last frame a confident FULL-FRAME hit backed the track
     zv_yaw, zv_pitch, zv_init = 0.0, -25.0, False   # zoom-view camera for ball detection
@@ -1306,6 +1312,9 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     and 0 <= fidx - prev_ball_fidx <= 3
                     and fidx - last_full_ball_fidx <= BALL_ZOOM_MAX_STREAK
                     and proc.shape[:2] == (H, W)):
+                # velocity-extrapolated widened zoom was tried 12-22 and measured
+                # WORSE (v7: trail vs verified reference median 49 vs 16 px) →
+                # reverted to the fixed last-position window
                 px, py = prev_ball_xy
                 if not any(np.hypot(c["x"] - px, c["y"] - py) <= BALL_ZOOM_GATE
                            for c in cands):
@@ -1367,12 +1376,15 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     guided_only_streak = 0
                     prev_ball_xy = None
                     prev_ball_fidx = -(10 ** 9)
+                    prev_ball_vel = (0.0, 0.0)
                     last_full_ball_fidx = -(10 ** 9)
                     best = None
             if best is not None:
                 bx, by = float(best["x"]), float(best["y"])
                 prev_ball_xy = (bx, by)
                 prev_ball_fidx = fidx
+                prev_ball_vel = (float(best.get("vx", 0.0)),
+                                 float(best.get("vy", 0.0)))
                 if any(np.hypot(c["x"] - bx, c["y"] - by) <= BALL_ZOOM_GATE
                        and float(c.get("conf", 0)) >= BALL_FULL_CONF
                        for c in cands_full):
@@ -1454,7 +1466,17 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                                  max_outfield=10, weight=_cap_weight)
                     if team_clf is not None else {})
         for p in tracks:
-            p["team"] = _flabels.get(p["id"], "Unknown")
+            _tid = p["id"]
+            _lab = _flabels.get(_tid, "Unknown")
+            _prev = track_final_label.get(_tid)
+            # cap membership sticks: an already-coloured track must not grey out
+            # (Unknown) just because another team-mate enters the frame — that
+            # was the residual Unknown<->Team flicker at the <=10 cap boundary
+            if _prev in ("Team A", "Team B") and _lab == "Unknown":
+                _lab = _prev
+            if _lab in ("Team A", "Team B"):
+                track_final_label[_tid] = _lab
+            p["team"] = _lab
 
         if render is not None or follow is not None:
             # annotated content (drawn on the equirect, then optionally reprojected)
