@@ -122,7 +122,7 @@ PLAY_ZOOM_BLOB_CONF = 0.12      # low conf: trail tracker still needs motion
 # 42-deg play view (P .94 vs .33, 0 FP on negative crops) but loses confidence on
 # the tiny full-frame ball (PASC wide trail conf>=0.5: 51 -> 0), so it is used ONLY
 # for the play-view ball pass — the wide pass keeps the shared BALL_MODEL.
-PLAY_ZOOM_BALL_MODEL = (
+PLAY_ZOOM_BALL_MODEL = os.environ.get("GH_PLAY_BALL_MODEL") or (
     "ball_detector_yolo26m_1280_crop2.pt"
     if Path(__file__).with_name("ball_detector_yolo26m_1280_crop2.pt").exists()
     else ("ball_detector_yolo26m_1280_crop.pt"

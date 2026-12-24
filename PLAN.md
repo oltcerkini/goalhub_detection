@@ -541,6 +541,29 @@ mine hard negatives (socks/white objects) for crop2; acquisition-lag work;
   Caveat: 5-frame PASC click-GT drifted 54.9 → 75.6 px med (≤10 .40 both);
   134-pt pb4 trail is the stronger signal.
 
+**12-24 late — ball hard-negative mining for crop2 → NEGATIVE (crop3 / crop3b),
+NOT adopted.**
+- Mined hard negatives (`scripts/mine_ball_negatives.py`): ran crop2 on the 20
+  ball-free play-view sequences (`datasets/wasb_playview/frames/bg_*`, 4,040
+  frames; scanned stride 8 = 505 frames): **170/505 frames had false detections
+  at conf≥0.15** (white objects near the line, conf up to .88; mostly the Barca
+  / U12 backgrounds). Added those 170 frames as empty-label negatives →
+  `datasets/ball_crop_ft3` (ft2 1142/43 + 170 neg = 1312 train / 43 val).
+- **crop3** = retrain from `ball_detector_yolo26m_1280.pt` on ft3 (30 ep,
+  early-stopped ep 9, best ep 1: val mAP50 .381 / mAP50-95 .147 vs crop2
+  .279/.144): FP frames **16/505**, Barca human-click GT med **3.4 px**
+  (≤10 .77; crop2 8.5/.69), PASC click GT unchanged (≤10 .20) — BUT PASC
+  val150 pipeline trail **3.6 → 125.1 px** (within25 62→16%, conf≥.3 77→56):
+  the far-pass ball response is lost (recall ≤25 px on pasc_pass GT frames
+  179–224: crop2 .40 → crop3 .10) and a static white-object candidate (cap
+  .45) takes over (debug: frames 20094–20101). Barca goal regression PASS.
+- **crop3b** = fine-tune from crop2 on ft3 (12 ep, lr0 2e-4): FP **4/505**,
+  clicks med 7.4 px (≤10 .69), same trail failure 125.1 px (recall .07).
+- **Verdict: hard-negative retrain NOT adopted** — FPs + clicks improve, the
+  pipeline trail regresses badly. `PLAY_ZOOM_BALL_MODEL` stays crop2; new
+  `GH_PLAY_BALL_MODEL` env override added for A/B testing. Weights kept
+  (`ball_detector_yolo26m_1280_crop3.pt`, `_crop3b.pt`).
+
 **12-22 — remaining-gaps investigation:**
 - *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy
   (L 66–103), team B white/red (L 112–184); "Other" mostly genuine: hue rule
