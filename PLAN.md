@@ -506,6 +506,24 @@ mine hard negatives (socks/white objects) for crop2; acquisition-lag work;
   Honest verdict: jersey evidence is non-regressive but adds no measured gain;
   the cross-clip model (LOO team .742) is the best so far.
 
+**12-24 — player r6 (far-player fine-tune) resumed + evaluated.**
+- Resumed from `last.pt` (12-23 run died at ep 7/12) → completed 12 ep: val
+  mAP50 .898 / mAP50-95 .717. Weights `yolo26l_vr180_r6.pt`.
+- Val (ft3 splits, 1280/conf .25, `eval_player_clean.py`): crop-val (BarcaZ 294)
+  r4 .872 / r5 .871 → r6 **.881** (P .847 R .916); tile-val (820) r4 .799 /
+  r5 .800 → r6 **.805** (P .851 R .764).
+- Real footage: PASC val150 (668 s, 150f) `out/_val150_p6.json`: players/f **24.1**
+  (r5fix 23.3, v6/r4 22.8), tracks 50, teams/frame A 10.1 / B 8.0 / GK 1.9;
+  Barca goal `out/_reg_goal_r6.json` **PASS** (GOAL 1284.35 + shot 1284.26;
+  26.1 players/f, ball 106).
+- **BUT ball trail regressed vs pb4 reference: med 100.8 px (v6 15.8, r5fix 39.5),
+  within-25 px 19% (53/38%), conf≥.3 17 (71/59); PASC click-GT med 95.8 (v6 54.9,
+  r5fix 57.5); trail parks on the known static white object (1347,779) f20085–20109.**
+  Same coupling that held back r5: the play-view aim (`zp_target` = player ground
+  centroid) changes with the player model → ball trail shifts.
+- **Decision: r6 NOT promoted** (val +.009/+.005 but PASC ball trail regresses);
+  default stays r4 `yolo26l_vr180.pt`. Weights kept `yolo26l_vr180_r6.pt`.
+
 **12-22 — remaining-gaps investigation:**
 - *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy
   (L 66–103), team B white/red (L 112–184); "Other" mostly genuine: hue rule
