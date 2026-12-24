@@ -446,6 +446,66 @@ boundary); synthetic-recolour cross-clip jersey training idea; (3) ball polish �
 mine hard negatives (socks/white objects) for crop2; acquisition-lag work;
 (4) app end-to-end check on PASC with the new calibration.
 
+**12-23 — JERSEY/TEAM multi-clip fine-tune + integrated as vote evidence (step 6).**
+- Dataset `out/_jersey_multiclip.pkl` (`scripts/build_jersey_multiclip.py`):
+  449 tracks / 14,110 torso crops (64x64, band 0.15–0.50) from 12 clip groups —
+  3 Barca hand-GT windows + PASC r5fix (44 tracks, GK→Other, ref 11→Other) +
+  the 8 library clips (pseudo labels from their smoke runs). Labels canonicalised
+  across clips *by measured kit luminance*: 0 = dimmer kit (matches pipeline
+  "Team A" = lower-L centre), 1 = brighter kit ("Team B"), 2 = Other.
+- Model `jersey_clf_mc.pt` (`scripts/train_jersey_multiclip.py`, same small CNN
+  as jersey_clf, init from Barca-only weights w/ 0/1 head rows swapped).
+  Aug: flip/brightness/noise + **synthetic kit recolour** (hue-rotate kit pixels,
+  same V → keeps dim/bright ordering). LOO across 9 clip groups (barca windows
+  and the 2 U12 windows grouped by source video): **285/449 = 0.635** (train on
+  all 423/449 = 0.942). Per-group LOO varies a lot (barca .653, pasc .705,
+  Vv9Aq9sk .788, ek9W5QmQ .569, juJZR3p8 .31) — cross-clip transfer is
+  intrinsically limited: a single crop cannot know which kit is the clip's
+  dimmer one when both are similar luminance.
+- **Integration** (`jersey_net.py` lazy loader; `team_classifier.py`):
+  `TeamClassifier.__init__(jersey_evidence=None→GH_JERSEY_EVIDENCE, default ON)`;
+  `sample()` stores CNN probs per track sample; `_cast_vote()` casts an
+  independent vote when the track-median prob ≥ `JERSEY_VOTE_CONF=0.6` AND the
+  track is mature (`JERSEY_MIN_SAMPLES=10` — without this gate the CNN locked
+  PASC t9/t39 on 1–4 early noisy crops: 44/44→42/44). Exe: `_JERSEY_LABELS`
+  maps CNN class 0/1/2 → "Team A"/"Team B"/"Other" (same luminance naming).
+- Validation `scripts/exp_jersey_evidence.py` (A/B off/on):
+  **Barca GT replay 75 tracks: 0.800 → 0.813** (+1, barca_1274 t2 flipped to the
+  right team; barca_1080 16/21, barca_855 22/27 unchanged) — NOTE: in-sample
+  (the shipped model saw the Barca windows; honest LOO fold-model A/B = 0.800
+  → 0.800, see 12-24 block).
+  **PASC val150 replay (44 tracks vs r5fix labels): 44/44 → 44/44** (with gate;
+  no regression). Caveat: PASC labels are the classifier's own output (circular
+  baseline), Barca 75-track GT is the real check.
+- Barca goal regression with evidence ON: `out/_reg_goal_jc.json` (300f @1274,
+  calib `out/_calib_v2_anchor.json` + trace `out/_snap_trace.json`) — **PASS**:
+  GOAL left t=1284.35 trusted + shot 1284.26→goal (+274 px/s), 26.7 players/f,
+  ball 105 — identical to `_reg_goal_v6`.
+
+**12-24 — jersey round 2: more data, binary head, embedding, honest fold A/B.**
+- Dataset rebuilt every-frame (`EVERY=1`): 28,151 crops (`out/_jersey_multiclip.pkl`,
+  347 MB). 3-class retrain w/ cosine LR + label smoothing + stronger recolour
+  aug + flip-TTA: **LOO 0.617** (was 0.635; barca .693 vs .653, pasc .500 vs
+  .705) → not better; train acc 1.000 = memorising. Kept as `jersey_clf_mc.pt`.
+- **Binary dim/bright head** (`scripts/exp_jersey_binary.py`, drops the noisy
+  Other class, 23,194 team crops, `jersey_bin_mc.pt`): LOO **team-track
+  276/372 = 0.742** (3-class team-only 0.696; barca .926, pasc .756).
+  Contrastive embedding experiment (`scripts/exp_jersey_embed.py`, SupCon over
+  (clip,team) + per-clip KMeans): 0.720 — not adopted.
+  `jersey_net.get_model()` now prefers `jersey_bin_mc.pt` (2-class) and
+  supports `GH_JERSEY_MODEL=<path>` + flip-TTA in `probs()`.
+- **Honest A/B with LOO fold models** (`out/_jersey_bin_loo_{barca,pasc}.pt`):
+  online-cluster Barca replay 60/75 = 0.800 → 0.800; prescan-path Barca replay
+  (`--prescan-barca` in `scripts/exp_jersey_evidence.py`) 57/75 = 0.760 → 0.760;
+  PASC 44/44 → 44/44. → the earlier 0.800→0.813 gain was **in-sample**
+  (model trained on the Barca windows). In the prescan path the 3-vote colour
+  lock fires before jersey votes start (sample 10), so votes are mostly inert.
+- Tried and REVERTED: `JERSEY_VOTE_WEIGHT=2` (neutral), lock-override when
+  jersey ≥.75/.9 disagrees (prescan Barca 57→55/56; PASC 44→42/43 — worse).
+  Final config: vote weight 1, conf 0.6, gate 10 samples, no override.
+  Honest verdict: jersey evidence is non-regressive but adds no measured gain;
+  the cross-clip model (LOO team .742) is the best so far.
+
 **12-22 — remaining-gaps investigation:**
 - *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy
   (L 66–103), team B white/red (L 112–184); "Other" mostly genuine: hue rule

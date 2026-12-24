@@ -14,12 +14,18 @@ Validated:
     track's median Lab): old 0.824 -> new 0.912.
 """
 
+import os
+
 import numpy as np
 from collections import defaultdict
 from sklearn.cluster import KMeans
 
 OUTLIER_MIN_DIST = 20.0      # Lab units: minimum distance to be an outlier
 OUTLIER_SEP_FRAC = 0.65      # ... or this fraction of the A/B centre separation
+JERSEY_VOTE_CONF = 0.6       # min CNN softmax prob to cast a jersey vote
+JERSEY_MIN_SAMPLES = 10      # only vote on mature tracks (early crops are noisy
+                             # and locked PASC t9/t39 wrongly on 1-4 samples)
+_JERSEY_LABELS = ("Team A", "Team B", "Other")   # CNN class order: dim, bright, other
 
 
 def is_other_kit(hsv):
@@ -72,16 +78,27 @@ class TeamClassifier:
 
     def __init__(self, min_samples=10, sample_every=5,
                  torso_ratio=(0.15, 0.50), sat_threshold=35,
-                 sample_gamma=1.0):
+                 sample_gamma=1.0, jersey_evidence=None):
         self.min_samples = min_samples
         self.sample_every = sample_every
         self.torso_ratio = torso_ratio
         self.sat_thresh = sat_threshold
         self.sample_gamma = sample_gamma
+        # cross-clip jersey CNN evidence (multi-clip fine-tune; GH_JERSEY_EVIDENCE)
+        if jersey_evidence is None:
+            jersey_evidence = os.environ.get("GH_JERSEY_EVIDENCE", "1") != "0"
+        self._jersey = None
+        if jersey_evidence:
+            try:
+                from jersey_net import get_model
+                self._jersey = get_model()
+            except Exception:                        # noqa: BLE001
+                self._jersey = None
         # Per-frame: frame_idx -> {track_id -> median Lab of kit pixels}.
         # `_med_data` keeps the raw median BGR (hue rule for Other kits).
         self._frame_data = {}
         self._med_data = {}
+        self._jersey_data = {}       # frame_idx -> {tid -> CNN probs (3,)}
         self._labels = {}
         self._centers = None            # (2,3) Lab KMeans centres
         self._center_names = None       # cluster index -> "Team A"/"Team B"
@@ -216,6 +233,12 @@ class TeamClassifier:
         torso = frame[tt:tb, x1:x2]
         if torso.size == 0:
             return
+        if self._jersey is not None:
+            try:
+                self._jersey_data.setdefault(frame_idx, {})[track_id] = \
+                    self._jersey.probs(torso)
+            except Exception:                        # noqa: BLE001
+                pass
         raw_bgr = torso.reshape(-1, 3).astype(np.float32)
         raw_hsv = cv2.cvtColor(torso, cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(np.float32)
         lab = cv2.cvtColor(torso, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
@@ -292,6 +315,12 @@ class TeamClassifier:
             return "Other"
         return self._center_names[i]
 
+    def _jersey_probs_of(self, tid):
+        ps = [d[tid] for d in self._jersey_data.values() if tid in d]
+        if not ps:
+            return None
+        return np.median(np.array(ps, float), axis=0)
+
     def _cast_vote(self, tid):
         if tid in self._locked:
             return
@@ -301,6 +330,12 @@ class TeamClassifier:
             feat = self._feature_of(tid)
             if feat is not None:
                 self._votes[tid][self._classify_feat(feat)] += 1
+        # multi-clip jersey CNN evidence: an independent vote when confident,
+        # on mature tracks only (early samples are noisy)
+        if self._jersey is not None and self.sample_count(tid) >= JERSEY_MIN_SAMPLES:
+            jp = self._jersey_probs_of(tid)
+            if jp is not None and float(jp.max()) >= JERSEY_VOTE_CONF:
+                self._votes[tid][_JERSEY_LABELS[int(jp.argmax())]] += 1
         self._maybe_lock(tid)
 
     def _maybe_lock(self, tid):
