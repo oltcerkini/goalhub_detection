@@ -519,10 +519,27 @@ mine hard negatives (socks/white objects) for crop2; acquisition-lag work;
 - **BUT ball trail regressed vs pb4 reference: med 100.8 px (v6 15.8, r5fix 39.5),
   within-25 px 19% (53/38%), conf≥.3 17 (71/59); PASC click-GT med 95.8 (v6 54.9,
   r5fix 57.5); trail parks on the known static white object (1347,779) f20085–20109.**
-  Same coupling that held back r5: the play-view aim (`zp_target` = player ground
-  centroid) changes with the player model → ball trail shifts.
-- **Decision: r6 NOT promoted** (val +.009/+.005 but PASC ball trail regresses);
-  default stays r4 `yolo26l_vr180.pt`. Weights kept `yolo26l_vr180_r6.pt`.
+  First held back (not promoted) on 12-24 pending a cause.
+- **12-24 cause found — the player-body ball filter (not the aim):**
+  - Aim-decoupling test (env `GH_ZP_AIM_JSON` pins zp_target to a recorded aim
+    sequence, `out/_pasc_aim_r4.json`): r4+aimfix = exact v6 (15.8) but
+    r6+aimfix = 173.7 → aim is NOT the cause.
+  - `GH_NO_BALL_BODY_FILTER=1` (skip the `_in_player_body` rejection of ball
+    candidates): **r6 → 3.6 px median / 62% within 25 / conf≥.3 77** (best yet,
+    beats v6 15.8/53%/71); r4 → 138.5 (r4 needs the filter on).
+    Cause: r6 boxes reject the true ball during the far pass (67/134 reference
+    points inside a torso band vs 50/134 for r4; 20 points newly rejected, via
+    tiny far boxes h 11–18 px). `GH_BALL_BODY_MIN_H=20` partial fix: r6 29.3,
+    r4 68.4 (worse than either extreme) → not used.
+  - Barca goal regression with r6 + no filter: **PASS** (GOAL 1284.35 + shot
+    1284.26; `out/_reg_goal_r6_nobody.json`, 26.1 players/f, ball 136).
+- **PROMOTED (12-24): player r6 → `yolo26l_vr180.pt` (r4 backed up `_r4.pt`) AND
+  the player-body ball filter now OFF by default** (`GH_BALL_BODY_FILTER=1` opts
+  back in) — promoted as a pair: r6 without the filter is the win, r4 needs it.
+  Confirmation on default config: `out/_val150_promoted.json` +
+  `out/_reg_goal_promoted.json`.
+  Caveat: 5-frame PASC click-GT drifted 54.9 → 75.6 px med (≤10 .40 both);
+  134-pt pb4 trail is the stronger signal.
 
 **12-22 — remaining-gaps investigation:**
 - *Night clip (DDWOLVES) colour:* sampled 48 tracks — team A dark navy

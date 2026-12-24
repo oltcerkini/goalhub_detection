@@ -196,6 +196,25 @@ def _in_player_body(x, y, bbox, top_frac=0.10, bottom_frac=0.22):
     return (y1 + h * top_frac) <= y <= (y2 - h * bottom_frac)
 
 
+def _ball_in_player_body(x, y, tracks):
+    """Player-body rejection of ball candidates. DISABLED by default (12-24):
+    with the r6 player model the filter rejected the true ball during far
+    passes (tiny far-player boxes on the pass line) — PASC pass trail vs pb4
+    reference 15.8 -> 3.6 px median with it off (r6), while r4 preferred it on
+    (16 -> 138 px off). Opt in with GH_BALL_BODY_FILTER=1 (GH_BALL_BODY_MIN_H =
+    skip boxes shorter than this, px)."""
+    if os.environ.get("GH_BALL_BODY_FILTER", "0") != "1":
+        return False
+    mh = float(os.environ.get("GH_BALL_BODY_MIN_H", "0") or 0)
+    for p in tracks:
+        b = p["bbox"]
+        if mh > 0.0 and (b[3] - b[1]) < mh:
+            continue
+        if _in_player_body(x, y, b):
+            return True
+    return False
+
+
 def _map_trail_raw_to_stab(trail, stab_R, fps, W, H, span, vspan):
     """Map a raw-frame pixel trail into the stabilized (trace-aligned) pixel
     space: lock-on detects on raw frames; players/calibration live stabilized.
@@ -505,6 +524,13 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
     zoom_play = PLAY_ZOOM_ENABLED if zoom_play is None else bool(zoom_play)
     zp_yaw, zp_pitch, zp_init = 0.0, -12.0, False   # play-view camera (layer A)
     zp_target = None           # last player ground centroid (aim fallback)
+    # experiment: GH_ZP_AIM_JSON=<frame->[x,y]> pins the play-view aim to a
+    # recorded aim sequence (used to decouple the ball path from the player model)
+    _aim_fix = None
+    _af = os.environ.get("GH_ZP_AIM_JSON")
+    if _af and Path(_af).exists():
+        _aim_fix = {int(k): tuple(v)
+                    for k, v in json.loads(Path(_af).read_text()).items()}
     # WASB play-view heatmap model (MIT, fine-tuned on our play-view data; human-
     # click GT median 7.3 px) as a second play-view ball candidate source.
     wasb_model = None
@@ -1012,6 +1038,8 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
         if tracks:
             zp_target = (float(np.median([p["eq_ground"][0] for p in tracks])),
                          float(np.median([p["eq_ground"][1] for p in tracks])))
+        if _aim_fix is not None and fidx in _aim_fix:
+            zp_target = _aim_fix[fidx]
         if team_struct is not None:
             for p in tracks:
                 if p.get("pitch_m"):
@@ -1139,7 +1167,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                     elif metric and metric["valid"]:
                         if metric["on_pitch"](ex, ey) is False:
                             return
-                    if any(_in_player_body(ex, ey, p["bbox"]) for p in tracks):
+                    if _ball_in_player_body(ex, ey, tracks):
                         return
                     zc.append({"x": float(ex), "y": float(ey), "w": ew, "h": eh,
                                "conf": _ball_conf_cap(ex, ey, conf_v)})
@@ -1297,7 +1325,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                             if metric["on_pitch"](ex, ey) is False:
                                 continue
                         # an honest ball cannot sit inside a player's body
-                        if any(_in_player_body(ex, ey, p["bbox"]) for p in tracks):
+                        if _ball_in_player_body(ex, ey, tracks):
                             continue
                         zc.append({"x": float(ex), "y": float(ey), "w": ew, "h": eh,
                                    "conf": float(sc)})
@@ -1341,8 +1369,7 @@ def run(video, calibration=None, span=None, fov=60.0, start_s=0.0, max_frames=No
                                         (float(c["x"]), float(c["y"])),
                                         True) < -20.0:
                                 continue
-                            if any(_in_player_body(c["x"], c["y"], p["bbox"])
-                                   for p in tracks):
+                            if _ball_in_player_body(c["x"], c["y"], tracks):
                                 continue
                             c = dict(c)
                             c["conf"] = _ball_conf_cap(c["x"], c["y"], c["conf"])
