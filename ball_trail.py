@@ -36,6 +36,9 @@ class BallTrailTracker:
         candidates = candidates or []
         for t in self.tracks:
             dt = max(1, frame_idx - t["last"])
+            # constant-velocity prediction; an acceleration term was tried 12-22
+            # and measured WORSE on the PASC pass (trail vs verified reference:
+            # median 16 -> 49 px), reverted
             t["px"] = t["x"] + t["vx"] * dt
             t["py"] = t["y"] + t["vy"] * dt
 

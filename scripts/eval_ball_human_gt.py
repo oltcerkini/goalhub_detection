@@ -97,6 +97,9 @@ def main():
     eng = YOLO("ball_detector_yolo26m_1280.engine")
     crop2 = (YOLO("ball_detector_yolo26m_1280_crop2.pt")
              if Path("ball_detector_yolo26m_1280_crop2.pt").exists() else None)
+    extra_models = [(Path(a).name, YOLO(a)) for a in sys.argv[1:]
+                    if Path(a).exists()]
+    d_extra = {n: [] for n, _ in extra_models}
     d_pipe, d_eng, d_c2 = [], [], []
     for c in rows:
         fidx = int(round(c["t"] * FPS))
@@ -136,6 +139,8 @@ def main():
         d_eng.append(best(eng))
         if crop2 is not None:
             d_c2.append(best(crop2))
+        for _n, _m in extra_models:
+            d_extra[_n].append(best(_m))
 
     # WASB heatmap model on 3-frame stacks (if available)
     wasb_d = []
@@ -193,6 +198,9 @@ def main():
     report("baseline engine (view)", d_eng)
     if d_c2:
         report("crop2 model (view)", d_c2)
+    for _n, _ds in d_extra.items():
+        if _ds:
+            report(_n, _ds)
     if wasb_d:
         report("wasb playview (view)", wasb_d)
     print("content px distance of pipeline ball trail:")

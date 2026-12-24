@@ -178,3 +178,72 @@ class StaticFilter:
         xs = [p[1] for p in h]
         ys = [p[2] for p in h]
         return (max(xs) - min(xs)) + (max(ys) - min(ys)) < self.min_move_px
+
+
+def stack_detect_candidates(model, gray_frames, px, py, vx, vy, k=7,
+                            win=120, up=3.0, conf=0.08, imgsz=1280,
+                            gate=40.0):
+    """Coherent stacking along the predicted ball trajectory (track-before-
+    detect): average the last k frames' crops, each centred where the ball was
+    1..k frames ago (px - vx*j, py - vy*j), so the MOVING ball aligns while the
+    background smears -> ~sqrt(k) SNR boost for a hard-to-see ball.
+
+    gray_frames: list of recent content gray frames, oldest first (current last).
+    Returns candidates in content px (like guided_zoom_candidates).
+    """
+    n = len(gray_frames)
+    if n < 3:
+        return []
+    k = min(k, n)
+    H, W = gray_frames[-1].shape[:2]
+    half = win // 2
+    acc = np.zeros((win, win), np.float32)
+    used = 0
+    for j in range(k - 1 + 1):
+        # j frames ago (0 = current): ball was at (px - vx*j, py - vy*j)
+        fr = gray_frames[n - 1 - j]
+        cx = px - vx * j
+        cy = py - vy * j
+        x0 = int(round(cx)) - half
+        y0 = int(round(cy)) - half
+        # sub-pixel alignment via the rounded integer centre is enough here
+        x1, y1 = x0 + win, y0 + win
+        pl, pt = max(0, -x0), max(0, -y0)
+        pr, pb = max(0, x1 - W), max(0, y1 - H)
+        if pl >= win or pt >= win or pr >= win or pb >= win:
+            continue
+        crop = fr[max(0, y0):min(H, y1), max(0, x0):min(W, x1)]
+        if crop.size == 0:
+            continue
+        crop = cv2.copyMakeBorder(crop, pt, pb, pl, pr, cv2.BORDER_REPLICATE)
+        if crop.shape[0] != win or crop.shape[1] != win:
+            crop = cv2.resize(crop, (win, win))
+        acc += crop.astype(np.float32)
+        used += 1
+    if used < 3:
+        return []
+    stacked = (acc / used).astype(np.uint8)
+    stacked = cv2.cvtColor(stacked, cv2.COLOR_GRAY2BGR)
+    up_img = cv2.resize(stacked, None, fx=up, fy=up,
+                        interpolation=cv2.INTER_CUBIC)
+    r = model.predict(up_img, imgsz=imgsz, conf=conf, verbose=False)[0]
+    cands = []
+    if r.boxes is not None:
+        sc = up_img.shape[1] / float(win)
+        for c, s, b in zip(r.boxes.cls.cpu().numpy().astype(int),
+                           r.boxes.conf.cpu().numpy(),
+                           r.boxes.xyxy.cpu().numpy()):
+            if c != 0:
+                continue
+            bx1, by1, bx2, by2 = map(float, b)
+            w, h = bx2 - bx1, by2 - by1
+            if not (3 <= w <= 200 and 3 <= h <= 200):
+                continue
+            dx = (bx1 + bx2) / 2.0 / sc - win / 2.0
+            dy = (by1 + by2) / 2.0 / sc - win / 2.0
+            if np.hypot(dx, dy) > gate:
+                continue
+            cands.append({"x": float(px + dx), "y": float(py + dy),
+                          "w": float(w / sc), "h": float(h / sc),
+                          "conf": float(s)})
+    return cands
